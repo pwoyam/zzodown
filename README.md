@@ -30,6 +30,21 @@ Built with Tauri 2 (Rust engine + minimal web UI).
   global speed limit, bandwidth is split by weight **4:2:1**; without a limit,
   High doubles its connections (up to 32), Low quarters them, and higher
   priority jumps ahead in the queue.
+- **Browser extension** (Chrome/Firefox, in `extension/`) — right-click any
+  link → "Download with zzodown", with cookies + referer included; optional
+  interception of browser downloads. Talks to the app on 127.0.0.1:17999.
+  افزونه مرورگر با راست‌کلیک و ارسال کوکی و Referer.
+- **Custom headers** — cookie / referer / user-agent per download (advanced
+  fields), and **Smart Paste+**: paste a `curl` command (DevTools "Copy as
+  cURL") and zzodown extracts the URL and every header automatically.
+  پیست دستور curl و استخراج خودکار لینک و هدرها.
+- **Scheduling** — start a download at a set time (row menu → Schedule, or
+  the advanced "Start at" field); survives app restarts.
+- **Proxy** — HTTP / HTTPS / SOCKS5 (Settings → Proxy), with auth in the URL.
+- **Batch patterns** — `file[001-010].zip` expands to every URL (step too:
+  `[1-20:2]`), up to 500 links.
+- **Sleep / shut down when all downloads complete** (Settings, 10 s grace
+  with a cancel toast).
 - **SHA-256 verification** — optional checksum per download.
 - **Completion notifications**, open file / reveal in folder / copy link.
 - **Low RAM** — throttled progress events, graph animates only while downloading.
@@ -38,6 +53,12 @@ Built with Tauri 2 (Rust engine + minimal web UI).
 - Orange / charcoal / milky design: gradient speed band with a live wave
   graph, overall percent, and a compact link button (drag a link onto it,
   or click to grab the copied link). No sidebar.
+
+## 🧩 Browser extension / افزونه مرورگر
+
+See [`extension/README.md`](extension/README.md) — load unpacked in Chrome
+(`chrome://extensions` → Developer mode) or Firefox (`about:debugging`).
+The app listens on `127.0.0.1:17999` (Settings → Browser extension).
 
 ## 🛠 Build / ساخت
 

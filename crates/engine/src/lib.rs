@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const USER_AGENT: &str = "zzodown/1.0";
+const USER_AGENT: &str = "zzodown/0.9";
 /// Writes / hashing / rate-limit accounting happen in slices no larger
 /// than this, so a huge network chunk never becomes a huge buffer copy.
 const MAX_SLICE: usize = 64 * 1024;
@@ -366,6 +366,326 @@ pub fn extract_urls(text: &str) -> Vec<String> {
     out
 }
 
+/// Custom request headers for one download (from the browser
+/// extension, a pasted curl command, or the advanced fields).
+/// Sent on the probe and on every connection; persisted with the
+/// download so resume after an app restart keeps working on
+/// cookie/referer-protected links.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadHeaders {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cookie: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub referer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_agent: String,
+    /// Any other headers (name, value), e.g. from `curl -H`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<(String, String)>,
+}
+
+impl DownloadHeaders {
+    pub fn is_empty(&self) -> bool {
+        self.cookie.is_empty()
+            && self.referer.is_empty()
+            && self.user_agent.is_empty()
+            && self.extra.is_empty()
+    }
+    /// Drop header names/values that could break the request or
+    /// smuggle extra headers (CR/LF), and skip Range/If-Range/Host
+    /// which the engine controls itself.
+    pub fn sanitized(mut self) -> Self {
+        let clean = |v: &str| v.replace(['\r', '\n'], " ").trim().to_string();
+        self.cookie = clean(&self.cookie);
+        self.referer = clean(&self.referer);
+        self.user_agent = clean(&self.user_agent);
+        self.extra.retain(|(name, value)| {
+            let n = name.trim().to_ascii_lowercase();
+            !n.is_empty()
+                && !matches!(n.as_str(), "range" | "if-range" | "host" | "content-length")
+                && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !value.contains(['\r', '\n'])
+        });
+        self
+    }
+    fn apply(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if !self.cookie.is_empty() {
+            req = req.header(reqwest::header::COOKIE, &self.cookie);
+        }
+        if !self.referer.is_empty() {
+            req = req.header(reqwest::header::REFERER, &self.referer);
+        }
+        if !self.user_agent.is_empty() {
+            req = req.header(reqwest::header::USER_AGENT, &self.user_agent);
+        }
+        for (name, value) in &self.extra {
+            req = req.header(name.as_str(), value.as_str());
+        }
+        req
+    }
+}
+
+/// A download request recovered from a pasted curl command.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurlCommand {
+    pub url: String,
+    pub headers: DownloadHeaders,
+    pub filename: Option<String>,
+}
+
+/// Split a shell-ish command line honoring single/double quotes,
+/// backslash escapes and `^` line continuations (Windows cmd).
+fn shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    match chars.peek() {
+                        Some(&n) if matches!(n, '"' | '\\' | '$' | '`') => {
+                            cur.push(n);
+                            chars.next();
+                        }
+                        _ => cur.push(c),
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            _ => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    started = true;
+                }
+                '\\' | '^' => match chars.peek() {
+                    Some('\n') | Some('\r') => {
+                        chars.next();
+                    }
+                    Some(&n) => {
+                        cur.push(n);
+                        chars.next();
+                        started = true;
+                    }
+                    None => {}
+                },
+                c if c.is_whitespace() => {
+                    if started || !cur.is_empty() {
+                        words.push(std::mem::take(&mut cur));
+                        started = false;
+                    }
+                }
+                _ => {
+                    cur.push(c);
+                    started = true;
+                }
+            },
+        }
+    }
+    if started || !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Parse a pasted `curl ...` command (e.g. Chrome DevTools
+/// "Copy as cURL") into URL + headers. Returns None when the text
+/// is not a curl command with an http(s) URL.
+pub fn parse_curl(text: &str) -> Option<CurlCommand> {
+    let words = shell_words(text.trim());
+    let first = words.first()?;
+    let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    if !base.eq_ignore_ascii_case("curl") && !base.eq_ignore_ascii_case("curl.exe") {
+        return None;
+    }
+    let mut out = CurlCommand::default();
+    let mut i = 1;
+    let value_flags = [
+        "-H",
+        "--header",
+        "-b",
+        "--cookie",
+        "-e",
+        "--referer",
+        "-A",
+        "--user-agent",
+        "-o",
+        "--output",
+        "--url",
+        "-u",
+        "--user",
+        "-X",
+        "--request",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+        "-d",
+        "--form",
+        "-F",
+        "--proxy",
+        "-x",
+        "--connect-timeout",
+        "--max-time",
+        "-m",
+        "--retry",
+        "--cacert",
+        "--cert",
+        "--key",
+        "-w",
+        "--write-out",
+        "--resolve",
+        "--interface",
+    ];
+    while i < words.len() {
+        let w = words[i].clone();
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) if f.starts_with('-') => (f.to_string(), Some(v.to_string())),
+            _ => (w.clone(), None),
+        };
+        let mut take = |i: &mut usize| -> Option<String> {
+            if let Some(v) = &inline {
+                return Some(v.clone());
+            }
+            *i += 1;
+            words.get(*i).cloned()
+        };
+        match flag.as_str() {
+            "-H" | "--header" => {
+                if let Some(h) = take(&mut i) {
+                    if let Some((name, value)) = h.split_once(':') {
+                        let (name, value) = (name.trim(), value.trim());
+                        match name.to_ascii_lowercase().as_str() {
+                            "cookie" => out.headers.cookie = value.to_string(),
+                            "referer" | "referrer" => out.headers.referer = value.to_string(),
+                            "user-agent" => out.headers.user_agent = value.to_string(),
+                            _ => out
+                                .headers
+                                .extra
+                                .push((name.to_string(), value.to_string())),
+                        }
+                    }
+                }
+            }
+            "-b" | "--cookie" => {
+                if let Some(v) = take(&mut i) {
+                    out.headers.cookie = v;
+                }
+            }
+            "-e" | "--referer" => {
+                if let Some(v) = take(&mut i) {
+                    out.headers.referer = v;
+                }
+            }
+            "-A" | "--user-agent" => {
+                if let Some(v) = take(&mut i) {
+                    out.headers.user_agent = v;
+                }
+            }
+            "-o" | "--output" => {
+                if let Some(v) = take(&mut i) {
+                    if v != "-" {
+                        out.filename = Some(safe_name(&v));
+                    }
+                }
+            }
+            "--url" => {
+                if let Some(v) = take(&mut i) {
+                    out.url = v;
+                }
+            }
+            f if value_flags.contains(&f) => {
+                let _ = take(&mut i);
+            }
+            f if f.starts_with('-') && f.len() > 1 => {}
+            _ => {
+                let lower = w.to_ascii_lowercase();
+                if (lower.starts_with("http://") || lower.starts_with("https://"))
+                    && out.url.is_empty()
+                {
+                    out.url = w.clone();
+                }
+            }
+        }
+        i += 1;
+    }
+    if out.url.is_empty() {
+        return None;
+    }
+    out.headers = out.headers.sanitized();
+    Some(out)
+}
+
+/// Expand a batch URL pattern: `file[001-010].zip`, optional step
+/// `[1-20:2]`, several patterns expand as a cartesian product.
+/// Capped at 500 URLs. A URL without a valid pattern returns itself.
+pub fn expand_batch_pattern(url: &str) -> Vec<String> {
+    fn expand_one(url: &str) -> Option<Vec<String>> {
+        let open = url.find('[')?;
+        let close = url[open..].find(']')? + open;
+        let inner = &url[open + 1..close];
+        let (range, step) = match inner.split_once(':') {
+            Some((r, s)) => (r, s.trim().parse::<i64>().ok()?),
+            None => (inner, 1),
+        };
+        let (a, b) = range.split_once('-')?;
+        let (a, b) = (a.trim(), b.trim());
+        let (start, end): (i64, i64) = (a.parse().ok()?, b.parse().ok()?);
+        if step == 0 || (end - start).abs() > 100_000 {
+            return None;
+        }
+        let width = a.len().max(b.len());
+        let pad = a.starts_with('0') || b.starts_with('0');
+        let step = if end >= start {
+            step.abs()
+        } else {
+            -step.abs()
+        };
+        let mut nums = Vec::new();
+        let mut n = start;
+        loop {
+            nums.push(if pad {
+                format!("{n:0width$}", width = width)
+            } else {
+                n.to_string()
+            });
+            if nums.len() > 500 || n == end {
+                break;
+            }
+            n += step;
+            if (step > 0 && n > end) || (step < 0 && n < end) {
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for num in nums {
+            let replaced = format!("{}{}{}", &url[..open], num, &url[close + 1..]);
+            // Recurse for further patterns in the remainder.
+            match expand_one(&replaced) {
+                Some(more) => out.extend(more),
+                None => out.push(replaced),
+            }
+            if out.len() >= 500 {
+                out.truncate(500);
+                break;
+            }
+        }
+        Some(out)
+    }
+    expand_one(url).unwrap_or_else(|| vec![url.to_string()])
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub start: u64,
@@ -520,6 +840,14 @@ pub struct DownloadInfo {
     /// report one segment spanning the whole file.
     #[serde(default)]
     pub segments: Vec<Segment>,
+    /// Unix seconds when a scheduled download should start
+    /// (status "scheduled"); None = start as soon as possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<u64>,
+    /// True when custom headers (cookie/referer/UA) are attached.
+    /// Header values themselves are never sent to the frontend.
+    #[serde(default)]
+    pub has_headers: bool,
 }
 
 /// Optional per-download settings for [`DownloadManager::add_with_options`].
@@ -533,6 +861,10 @@ pub struct AddOptions {
     pub filename: Option<String>,
     /// Starting priority (default Normal).
     pub priority: Priority,
+    /// Custom cookie/referer/user-agent/extra headers.
+    pub headers: DownloadHeaders,
+    /// Start at this unix time (seconds) instead of immediately.
+    pub scheduled_at: Option<u64>,
 }
 
 impl Default for AddOptions {
@@ -543,6 +875,8 @@ impl Default for AddOptions {
             expected_sha256: None,
             filename: None,
             priority: Priority::Normal,
+            headers: DownloadHeaders::default(),
+            scheduled_at: None,
         }
     }
 }
@@ -571,6 +905,7 @@ struct Download {
     restart: AtomicBool,
     /// Set when the server claimed Range support but answers 200.
     range_broken: AtomicBool,
+    headers: Mutex<DownloadHeaders>,
 }
 
 impl Download {
@@ -687,6 +1022,7 @@ impl Download {
                 "priority": info.priority.as_str(),
                 "segments": *self.segments.lock().unwrap(),
                 "single_done": self.single_done.load(Ordering::Relaxed),
+                "headers": *self.headers.lock().unwrap(),
                 "etag": *self.etag.lock().unwrap(),
                 "last_modified": *self.last_modified.lock().unwrap(),
             })
@@ -732,6 +1068,13 @@ impl Download {
                 *cur = Some(lm.to_string());
             }
         }
+        if let Ok(headers) = serde_json::from_value::<DownloadHeaders>(v["headers"].clone()) {
+            let mut cur = self.headers.lock().unwrap();
+            if cur.is_empty() && !headers.is_empty() {
+                *cur = headers;
+                self.info.lock().unwrap().has_headers = true;
+            }
+        }
         if let Some(expected) = v["expected_sha256"].as_str() {
             let mut i = self.info.lock().unwrap();
             if i.expected_sha256.is_empty() {
@@ -740,6 +1083,13 @@ impl Download {
         }
         true
     }
+}
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub type ProgressCallback = Arc<dyn Fn(DownloadInfo) + Send + Sync>;
@@ -756,8 +1106,11 @@ fn same_dir(a: &str, b: &Path) -> bool {
 
 pub struct DownloadManager {
     /// The one shared HTTP client for every probe and connection
-    /// (connection pooling is reused across downloads).
-    client: reqwest::Client,
+    /// (connection pooling is reused across downloads). Behind a
+    /// Mutex so set_proxy() can swap it; clones are cheap (Arc).
+    client: Mutex<reqwest::Client>,
+    proxy_url: Mutex<Option<String>>,
+    scheduler_running: AtomicBool,
     downloads: Mutex<HashMap<String, Arc<Download>>>,
     /// FIFO of download ids waiting for a concurrency slot.
     queue: Mutex<VecDeque<String>>,
@@ -786,19 +1139,27 @@ impl Default for DownloadManager {
 }
 
 impl DownloadManager {
-    pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+    fn build_client(proxy: Option<&str>) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(30))
-            // Bounded idle pool: enough to reuse connections across
-            // segments/downloads without holding sockets forever.
             .pool_max_idle_per_host(32)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .expect("reqwest client");
+            .pool_idle_timeout(Duration::from_secs(30));
+        if let Some(url) = proxy.map(str::trim).filter(|u| !u.is_empty()) {
+            // http://, https://, socks5://, socks5h:// (with optional
+            // user:pass@). reqwest validates the scheme.
+            builder = builder.proxy(reqwest::Proxy::all(url).map_err(|e| e.to_string())?);
+        }
+        builder.build().map_err(|e| e.to_string())
+    }
+
+    pub fn new() -> Self {
+        let client = Self::build_client(None).expect("reqwest client");
         Self {
-            client,
+            client: Mutex::new(client),
+            proxy_url: Mutex::new(None),
+            scheduler_running: AtomicBool::new(false),
             downloads: Mutex::new(HashMap::new()),
             queue: Mutex::new(VecDeque::new()),
             pump_lock: Mutex::new(()),
@@ -824,6 +1185,34 @@ impl DownloadManager {
         self.read_timeout_ms
             .store(timeout.as_millis().max(50) as u64, Ordering::Relaxed);
     }
+    fn client(&self) -> reqwest::Client {
+        self.client.lock().unwrap().clone()
+    }
+
+    /// Route all downloads through a proxy: `http://host:port`,
+    /// `socks5://user:pass@host:port`, … Empty/None = direct.
+    /// Applies to new requests; running connections finish as-is.
+    pub fn set_proxy(&self, proxy: Option<&str>) -> Result<(), String> {
+        let url = proxy.map(str::trim).filter(|u| !u.is_empty());
+        if let Some(u) = url {
+            let lower = u.to_ascii_lowercase();
+            if !["http://", "https://", "socks5://", "socks5h://"]
+                .iter()
+                .any(|p| lower.starts_with(p))
+            {
+                return Err("proxy must start with http://, https:// or socks5://".into());
+            }
+        }
+        let client = Self::build_client(url)?;
+        *self.client.lock().unwrap() = client;
+        *self.proxy_url.lock().unwrap() = url.map(|u| u.to_string());
+        Ok(())
+    }
+
+    pub fn proxy(&self) -> Option<String> {
+        self.proxy_url.lock().unwrap().clone()
+    }
+
     fn read_timeout(&self) -> Duration {
         Duration::from_millis(self.read_timeout_ms.load(Ordering::Relaxed).max(50))
     }
@@ -851,6 +1240,7 @@ impl DownloadManager {
                     "info": info,
                     "etag": *dl.etag.lock().unwrap(),
                     "last_modified": *dl.last_modified.lock().unwrap(),
+                    "headers": *dl.headers.lock().unwrap(),
                     "range_ok": dl.range_ok.load(Ordering::Relaxed),
                     "single_done": dl.single_done.load(Ordering::Relaxed),
                 })
@@ -888,6 +1278,9 @@ impl DownloadManager {
             if matches!(info.status.as_str(), "downloading" | "queued") {
                 info.status = "paused".into();
             }
+            info.has_headers = serde_json::from_value::<DownloadHeaders>(rec["headers"].clone())
+                .map(|h| !h.is_empty())
+                .unwrap_or(false);
             info.speed = 0;
             info.eta = None;
             info.duplicate = false;
@@ -907,6 +1300,10 @@ impl DownloadManager {
                 removed: AtomicBool::new(false),
                 restart: AtomicBool::new(false),
                 range_broken: AtomicBool::new(false),
+                headers: Mutex::new(
+                    serde_json::from_value::<DownloadHeaders>(rec["headers"].clone())
+                        .unwrap_or_default(),
+                ),
                 info: Mutex::new(info),
             });
             // Sidecar (if present) is the freshest progress source.
@@ -1004,6 +1401,114 @@ impl DownloadManager {
         let cb = self.on_progress.lock().unwrap().clone();
         if let Some(cb) = cb {
             cb(dl.snapshot());
+        }
+    }
+
+    /// Schedule (or reschedule) a download to start at unix time
+    /// `at_secs`. Past times start immediately. Works for queued,
+    /// paused, errored and already-scheduled downloads.
+    pub fn set_schedule(self: &Arc<Self>, id: &str, at_secs: u64) -> Result<DownloadInfo, String> {
+        let dl = self.get(id)?;
+        let status = dl.info.lock().unwrap().status.clone();
+        if !["queued", "paused", "error", "cancelled", "scheduled"].contains(&status.as_str()) {
+            return Err(format!("cannot schedule a {status} download"));
+        }
+        self.dequeue(id);
+        dl.pause.store(false, Ordering::Relaxed);
+        dl.cancel.store(false, Ordering::Relaxed);
+        dl.info.lock().unwrap().scheduled_at = Some(at_secs);
+        if at_secs <= unix_now_secs() {
+            dl.info.lock().unwrap().scheduled_at = None;
+            dl.set_status("queued", "");
+            self.enqueue(id);
+            self.emit_force(&dl);
+            self.pump();
+        } else {
+            dl.set_status("scheduled", "");
+            self.emit_force(&dl);
+            self.ensure_scheduler();
+        }
+        Ok(dl.snapshot())
+    }
+
+    /// Start the schedule ticker if any restored download is
+    /// scheduled (call after restore_list).
+    pub fn kick_scheduler(self: &Arc<Self>) {
+        let any = self
+            .downloads
+            .lock()
+            .unwrap()
+            .values()
+            .any(|dl| dl.info.lock().unwrap().status == "scheduled");
+        if any {
+            self.ensure_scheduler();
+        }
+    }
+
+    /// Background ticker: promotes due scheduled downloads to the
+    /// queue. Started lazily, stops when nothing is scheduled.
+    fn ensure_scheduler(self: &Arc<Self>) {
+        self.remember_runtime();
+        if self.scheduler_running.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let mgr = self.clone();
+        let task = async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let now = unix_now_secs();
+                let mut any_scheduled = false;
+                let due: Vec<Arc<Download>> = {
+                    let downloads = mgr.downloads.lock().unwrap();
+                    downloads
+                        .values()
+                        .filter(|dl| {
+                            let info = dl.info.lock().unwrap();
+                            if info.status == "scheduled" {
+                                any_scheduled = true;
+                                info.scheduled_at.map(|t| t <= now).unwrap_or(true)
+                            } else {
+                                false
+                            }
+                        })
+                        .cloned()
+                        .collect()
+                };
+                for dl in due {
+                    let id = dl.info.lock().unwrap().id.clone();
+                    dl.info.lock().unwrap().scheduled_at = None;
+                    dl.set_status("queued", "");
+                    mgr.enqueue(&id);
+                    mgr.emit_force(&dl);
+                }
+                mgr.pump();
+                if !any_scheduled {
+                    mgr.scheduler_running.store(false, Ordering::Relaxed);
+                    // A schedule may have landed while we were
+                    // deciding to stop: re-check before exiting.
+                    let again = mgr
+                        .downloads
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|dl| dl.info.lock().unwrap().status == "scheduled");
+                    if again && !mgr.scheduler_running.swap(true, Ordering::Relaxed) {
+                        continue;
+                    }
+                    if again {
+                        return; // another ticker took over
+                    }
+                    return;
+                }
+            }
+        };
+        match self.runtime.lock().unwrap().clone() {
+            Some(handle) => {
+                handle.spawn(task);
+            }
+            None => {
+                tokio::spawn(task);
+            }
         }
     }
 
@@ -1117,9 +1622,10 @@ impl DownloadManager {
     async fn probe(
         &self,
         url: &str,
+        headers: &DownloadHeaders,
     ) -> Result<(u64, bool, String, Option<String>, Option<String>), String> {
         let mut head: Option<(u64, String, Option<String>, Option<String>)> = None;
-        if let Ok(resp) = self.client.head(url).send().await {
+        if let Ok(resp) = headers.apply(self.client().head(url)).send().await {
             if resp.status().is_success() {
                 head = Some((
                     content_length(&resp),
@@ -1134,7 +1640,7 @@ impl DownloadManager {
                 ));
             }
         }
-        match self.probe_range(url).await {
+        match self.probe_range(url, headers).await {
             Ok((total, range_ok, name, etag, last_modified)) => {
                 let (head_total, head_name, head_etag, head_lm) =
                     head.unwrap_or((0, name.clone(), None, None));
@@ -1161,10 +1667,10 @@ impl DownloadManager {
     async fn probe_range(
         &self,
         url: &str,
+        headers: &DownloadHeaders,
     ) -> Result<(u64, bool, String, Option<String>, Option<String>), String> {
-        let resp = self
-            .client
-            .get(url)
+        let resp = headers
+            .apply(self.client().get(url))
             .header(reqwest::header::RANGE, "bytes=0-0")
             .send()
             .await
@@ -1235,7 +1741,9 @@ impl DownloadManager {
             _ => String::new(),
         };
         let connections = options.connections.clamp(1, 32);
-        let (total, range_ok, probed_name, etag, last_modified) = self.probe(&url).await?;
+        let headers = options.headers.clone().sanitized();
+        let (total, range_ok, probed_name, etag, last_modified) =
+            self.probe(&url, &headers).await?;
         let wanted_name = match &options.filename {
             Some(name) if !name.trim().is_empty() => safe_name(name.trim()),
             _ => probed_name,
@@ -1297,6 +1805,8 @@ impl DownloadManager {
                 duplicate: false,
                 priority: options.priority,
                 segments: Vec::new(),
+                scheduled_at: options.scheduled_at,
+                has_headers: !headers.is_empty(),
             }),
             segments: Mutex::new(Vec::new()),
             single_done: AtomicU64::new(0),
@@ -1312,6 +1822,7 @@ impl DownloadManager {
             removed: AtomicBool::new(false),
             restart: AtomicBool::new(false),
             range_broken: AtomicBool::new(false),
+            headers: Mutex::new(headers),
         });
         {
             let mut downloads = self.downloads.lock().unwrap();
@@ -1319,9 +1830,20 @@ impl DownloadManager {
             downloads.insert(id, dl.clone());
         }
         let id = dl.info.lock().unwrap().id.clone();
-        self.enqueue(&id);
-        self.emit_force(&dl); // "queued" (or pump flips it to downloading)
-        self.pump();
+        let scheduled = options
+            .scheduled_at
+            .map(|t| t > unix_now_secs())
+            .unwrap_or(false);
+        if scheduled {
+            dl.set_status("scheduled", "");
+            self.emit_force(&dl);
+            self.ensure_scheduler();
+        } else {
+            dl.info.lock().unwrap().scheduled_at = None;
+            self.enqueue(&id);
+            self.emit_force(&dl); // "queued" (or pump flips it to downloading)
+            self.pump();
+        }
         Ok(dl.snapshot())
     }
 
@@ -1342,8 +1864,9 @@ impl DownloadManager {
         let dl = self.get(id)?;
         let status = dl.info.lock().unwrap().status.clone();
         match status.as_str() {
-            "queued" => {
+            "queued" | "scheduled" => {
                 self.dequeue(id);
+                dl.info.lock().unwrap().scheduled_at = None;
                 dl.set_status("paused", "");
             }
             "downloading" => {
@@ -1415,8 +1938,17 @@ impl DownloadManager {
                 i.sha256 = String::new();
             }
         }
-        if ["paused", "error", "cancelled", "queued", "checksum_failed"].contains(&status.as_str())
+        if [
+            "paused",
+            "error",
+            "cancelled",
+            "queued",
+            "scheduled",
+            "checksum_failed",
+        ]
+        .contains(&status.as_str())
         {
+            dl.info.lock().unwrap().scheduled_at = None;
             dl.pause.store(false, Ordering::Relaxed);
             dl.cancel.store(false, Ordering::Relaxed);
             dl.set_status("queued", "");
@@ -1664,7 +2196,8 @@ impl DownloadManager {
                 return Ok(());
             }
             let start = seg.start + seg.done;
-            let mut req = self.client.get(url).header(
+            let headers = dl.headers.lock().unwrap().clone();
+            let mut req = headers.apply(self.client().get(url)).header(
                 reqwest::header::RANGE,
                 format!("bytes={}-{}", start, seg.end),
             );
@@ -1818,7 +2351,8 @@ impl DownloadManager {
             done = 0;
             dl.single_done.store(0, Ordering::Relaxed);
         }
-        let mut req = self.client.get(&url);
+        let headers = dl.headers.lock().unwrap().clone();
+        let mut req = headers.apply(self.client().get(&url));
         if done > 0 && dl.range_ok.load(Ordering::Relaxed) {
             req = req.header(reqwest::header::RANGE, format!("bytes={done}-"));
             if let Some(validator) = dl.validator() {

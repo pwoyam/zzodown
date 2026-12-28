@@ -1,6 +1,6 @@
 {
   "name": "zzodown",
-  "version": "1.0.0",
+  "version": "0.9.0",
   "private": true,
   "description": "zzodown \u2014 simple, practical, beautiful download manager",
   "scripts": {

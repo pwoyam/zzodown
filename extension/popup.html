@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zzodown</title>
+  <style>
+    :root {
+      --milky: #FFF8F0;
+      --card: #FFFFFF;
+      --charcoal: #26221F;
+      --muted: #7A7168;
+      --orange: #F97316;
+      --orange-dark: #EA580C;
+      --border: #F0E2D4;
+      --green: #16A34A;
+      --red: #DC2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 320px;
+      background: var(--milky);
+      color: var(--charcoal);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "Helvetica Neue", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .wrap { padding: 16px; }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    header img { width: 36px; height: 36px; border-radius: 9px; }
+    header h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    header p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .dot {
+      flex: none;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #D6CBBE;
+    }
+    .dot.ok { background: var(--green); box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.15); }
+    .dot.bad { background: var(--red); box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.13); }
+    .status-text { flex: 1; min-width: 0; }
+    .status-text strong { display: block; font-size: 14px; }
+    .status-text span { color: var(--muted); font-size: 12px; }
+    .refresh {
+      flex: none;
+      border: 1px solid var(--border);
+      background: var(--milky);
+      color: var(--charcoal);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .refresh:hover { border-color: var(--orange); color: var(--orange-dark); }
+
+    .toggle-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+    }
+    .toggle-row .labels { flex: 1; }
+    .toggle-row strong { display: block; font-size: 14px; }
+    .toggle-row span { color: var(--muted); font-size: 12px; }
+    .switch { position: relative; flex: none; margin-top: 2px; }
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      width: 44px;
+      height: 25px;
+      margin: 0;
+      cursor: pointer;
+    }
+    .track {
+      display: block;
+      width: 44px;
+      height: 25px;
+      border-radius: 999px;
+      background: #E7DCCB;
+      transition: background 0.15s ease;
+      pointer-events: none;
+    }
+    .track::after {
+      content: "";
+      display: block;
+      width: 19px;
+      height: 19px;
+      margin: 3px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(38, 34, 31, 0.3);
+      transition: transform 0.15s ease;
+    }
+    .switch input:checked + .track { background: var(--orange); }
+    .switch input:checked + .track::after { transform: translateX(19px); }
+    .switch input:focus-visible + .track {
+      outline: 2px solid var(--orange-dark);
+      outline-offset: 2px;
+    }
+
+    .tab-url {
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0 0 10px;
+    }
+    .primary {
+      width: 100%;
+      border: 0;
+      border-radius: 12px;
+      background: var(--orange);
+      color: #FFFFFF;
+      font: inherit;
+      font-weight: 600;
+      padding: 11px 14px;
+      cursor: pointer;
+    }
+    .primary:hover:not(:disabled) { background: var(--orange-dark); }
+    .primary:disabled { opacity: 0.5; cursor: default; }
+
+    .message {
+      display: none;
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .message.show { display: block; }
+    .message.success { background: #EAF7EE; color: #166534; }
+    .message.error { background: #FDECEC; color: #991B1B; }
+
+    footer {
+      color: var(--muted);
+      font-size: 11.5px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="icons/icon48.png" alt="">
+      <div>
+        <h1>zzodown</h1>
+        <p>Send downloads to the desktop app</p>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="status-row">
+        <span id="statusDot" class="dot" aria-hidden="true"></span>
+        <div class="status-text">
+          <strong id="statusTitle">Checking…</strong>
+          <span id="statusDetail">Looking for zzodown on 127.0.0.1:17999</span>
+        </div>
+        <button id="refreshBtn" class="refresh" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+
+    <div class="card">
+      <p id="tabUrl" class="tab-url">Current tab: …</p>
+      <button id="sendBtn" class="primary" type="button" disabled>
+        Send current tab URL
+      </button>
+    </div>
+
+    <div class="card">
+      <label class="toggle-row" for="interceptToggle">
+        <span class="labels">
+          <strong>Intercept browser downloads</strong>
+          <span>
+            Send new browser downloads to zzodown instead. Files known to
+            be under 1&nbsp;MiB stay in the browser, and nothing is
+            intercepted while the app is not running.
+          </span>
+        </span>
+        <span class="switch">
+          <input id="interceptToggle" type="checkbox">
+          <span class="track" aria-hidden="true"></span>
+        </span>
+      </label>
+    </div>
+
+    <footer>Right-click any link or media and choose<br>“Download with zzodown”.</footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

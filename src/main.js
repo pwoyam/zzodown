@@ -91,6 +91,20 @@ const I18N = {
     secGeneral: "General", secDownloads: "Downloads", secBehavior: "Behavior",
     priority: "Priority", prioHigh: "High", prioNormal: "Normal", prioLow: "Low",
     topLabel: "Downloads",
+    scheduled: "Scheduled", schedule: "Schedule",
+    sched1h: "In 1 hour", schedTonight: "Tonight 2:00", schedTomorrow: "Tomorrow 9:00",
+    advCookie: "Cookie (optional)", advReferer: "Referer (optional)",
+    advUA: "User-Agent (optional)", advWhen: "Start at (optional)",
+    curlAdded: "curl command detected — headers included",
+    batchAdded: n => `${n} links from pattern`,
+    setProxy: "Proxy", setProxySub: "http:// or socks5:// — empty = direct",
+    setAfter: "When all complete", afterNone: "Do nothing",
+    afterSleep: "Sleep", afterShutdown: "Shut down",
+    setExt: "Browser extension", setExtSub: "Listen on 127.0.0.1:17999",
+    extAdded: name => `From extension: ${name}`,
+    shutdownPending: mode => mode === "sleep"
+      ? "All done — sleeping in 10s" : "All done — shutting down in 10s",
+    cancel: "Cancel",
   },
   fa: {
     placeholder: "لینک را پیست یا تایپ کن…",
@@ -149,6 +163,20 @@ const I18N = {
     secGeneral: "عمومی", secDownloads: "دانلودها", secBehavior: "رفتار",
     priority: "اولویت", prioHigh: "بالا", prioNormal: "عادی", prioLow: "پایین",
     topLabel: "دانلودها",
+    scheduled: "زمان‌بندی‌شده", schedule: "زمان‌بندی",
+    sched1h: "یک ساعت دیگر", schedTonight: "امشب ساعت ۲", schedTomorrow: "فردا ساعت ۹",
+    advCookie: "کوکی (اختیاری)", advReferer: "Referer (اختیاری)",
+    advUA: "User-Agent (اختیاری)", advWhen: "شروع در (اختیاری)",
+    curlAdded: "دستور curl شناسایی شد — هدرها اعمال شدند",
+    batchAdded: n => `${n} لینک از الگو`,
+    setProxy: "پروکسی", setProxySub: "http:// یا socks5:// — خالی یعنی مستقیم",
+    setAfter: "بعد از اتمام همه", afterNone: "هیچ‌کاری نکن",
+    afterSleep: "خواب", afterShutdown: "خاموشی",
+    setExt: "افزونه مرورگر", setExtSub: "گوش دادن روی 127.0.0.1:17999",
+    extAdded: name => `از افزونه: ${name}`,
+    shutdownPending: mode => mode === "sleep"
+      ? "همه تمام شد — ۱۰ ثانیه دیگر خواب" : "همه تمام شد — ۱۰ ثانیه دیگر خاموشی",
+    cancel: "لغو",
   },
 };
 
@@ -194,7 +222,9 @@ const EXT_COLORS = ["#E85D04", "#2B2B2B", "#B3541E", "#6B5D4F",
 
 let settings = { lang: "en", theme: "auto", clipboard_watch: false,
                  connections: 8, auto_sort: false, download_dir: "",
-                 max_concurrent: 3, speed_limit_bps: 0 };
+                 max_concurrent: 3, speed_limit_bps: 0,
+                 proxy_url: "", after_complete: "none",
+                 extension_listener: true };
 let downloads = [];
 let byId = new Map();
 let indexById = new Map();
@@ -225,7 +255,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c =>
 function normStatus(s) {
   if (s === "error") return "failed";
   return ["queued", "downloading", "paused", "completed", "failed",
-          "cancelled", "checksum_failed"].includes(s) ? s : "queued";
+          "cancelled", "checksum_failed", "scheduled"].includes(s) ? s : "queued";
 }
 function normDownload(d, prev) {
   const p = prev || {};
@@ -254,6 +284,8 @@ function normDownload(d, prev) {
     segments: Array.isArray(d.segments) ? d.segments : p.segments,
     priority: ["high", "normal", "low"].includes(d.priority)
       ? d.priority : (p.priority || "normal"),
+    scheduled_at: d.scheduled_at ?? p.scheduled_at ?? null,
+    has_headers: d.has_headers ?? p.has_headers ?? false,
   };
 }
 function setDownloads(list) {
@@ -307,6 +339,11 @@ async function addOne(url, opts) {
       const args = { url, connections: settings.connections };
       if (opts.filename) args.filename = opts.filename;
       if (opts.checksum) args.checksum = opts.checksum;
+      if (opts.cookie) args.cookie = opts.cookie;
+      if (opts.referer) args.referer = opts.referer;
+      if (opts.userAgent) args.userAgent = opts.userAgent;
+      if (opts.headers?.length) args.headers = opts.headers;
+      if (opts.scheduledAt) args.scheduledAt = opts.scheduledAt;
       const res = await invoke("add_download", args);
       if (Array.isArray(res?.errors) && res.errors.length)
         throw new Error(res.errors[0].error || "add failed");
@@ -324,6 +361,23 @@ async function addOne(url, opts) {
 }
 
 async function addFromText(text, opts = {}) {
+  /* Smart Paste+: a pasted curl command carries URL + headers. */
+  try {
+    const cmd = await invoke("parse_curl_command", { text: text || "" });
+    if (cmd?.url) {
+      const h = cmd.headers || {};
+      const ok = await addFromText(cmd.url, {
+        ...opts,
+        filename: opts.filename || cmd.filename || undefined,
+        cookie: h.cookie || undefined,
+        referer: h.referer || undefined,
+        userAgent: h.user_agent || undefined,
+        headers: h.extra?.length ? h.extra : undefined,
+      });
+      if (ok) toast(t().curlAdded);
+      return ok;
+    }
+  } catch (_) { /* not curl / old backend */ }
   let urls = [];
   try {
     const found = await invoke("extract_urls", { text: text || "" });
@@ -331,6 +385,16 @@ async function addFromText(text, opts = {}) {
       .filter(Boolean);
   } catch (_) { /* fall through to noLink */ }
   if (!urls.length) { toast(t().noLink); return; }
+  /* Batch patterns: file[001-010].zip expands to every URL. */
+  if (urls.length === 1 && /\[[^\]]*-\d+[^\]]*\]/.test(urls[0])) {
+    try {
+      const expanded = await invoke("expand_batch", { url: urls[0] });
+      if (expanded?.length > 1) {
+        urls = expanded;
+        toast(t().batchAdded(urls.length));
+      }
+    } catch (_) { /* keep the single URL */ }
+  }
 
   /* de-dupe within the paste and against the current list */
   const existing = new Set(downloads
@@ -349,7 +413,10 @@ async function addFromText(text, opts = {}) {
   let added = 0, firstError = "";
   for (const url of urls) {
     try {
-      await addOne(url, single ? opts : {});
+      await addOne(url, single ? opts
+        : { cookie: opts.cookie, referer: opts.referer,
+            userAgent: opts.userAgent, headers: opts.headers,
+            scheduledAt: opts.scheduledAt });
       added++;
     } catch (e) {
       if (/duplicate|already/i.test(String(e))) duplicates++;
@@ -437,7 +504,10 @@ document.addEventListener("click", e => {
 /* ---------- sidebar ---------- */
 function counts() {
   const c = { all: downloads.length, downloading: 0, completed: 0, paused: 0 };
-  downloads.forEach(d => { if (c[d.status] != null) c[d.status]++; });
+  downloads.forEach(d => {
+    const k = d.status === "scheduled" ? "paused" : d.status;
+    if (c[k] != null) c[k]++;
+  });
   return c;
 }
 let filterSig = "";
@@ -463,7 +533,8 @@ function renderFilters() {
 /* ---------- download rows (incremental, keyed) ---------- */
 function visible() {
   let items = filter === "all" ? [...downloads]
-    : downloads.filter(d => d.status === filter);
+    : downloads.filter(d => d.status === filter ||
+        (filter === "paused" && d.status === "scheduled"));
   const by = {
     newest: (a, b) => (b.created || 0) - (a.created || 0),
     name: (a, b) => a.filename.localeCompare(b.filename),
@@ -523,7 +594,7 @@ function openRowMenu(anchor, d) {
   const items = [];
   if (["downloading", "queued"].includes(d.status))
     items.push({ icon: ICON.pause, label: L.pause, fn: () => pauseOne(d) });
-  if (d.status === "paused")
+  if (["paused", "scheduled"].includes(d.status))
     items.push({ icon: ICON.play, label: L.resume, fn: () => resumeOne(d) });
   if (["failed", "cancelled", "checksum_failed"].includes(d.status))
     items.push({ icon: ICON.retry, label: L.retry, fn: () => resumeOne(d) });
@@ -532,6 +603,21 @@ function openRowMenu(anchor, d) {
     items.push({ icon: ICON.folder, label: L.reveal, fn: () => revealOne(d) });
   }
   items.push({ icon: ICON.copy, label: L.copyLink, fn: () => copyLink(d) });
+  if (!["completed", "downloading", "checksum_failed"].includes(d.status)) {
+    const at = (h, addDays) => {
+      const dte = new Date(); dte.setDate(dte.getDate() + addDays);
+      dte.setHours(h, 0, 0, 0);
+      if (dte.getTime() <= Date.now()) dte.setDate(dte.getDate() + 1);
+      return Math.floor(dte.getTime() / 1000);
+    };
+    const sched = secs => act(() =>
+      invoke("set_schedule", { id: d.id, at: secs }));
+    items.push({ sep: true, label: L.schedule });
+    items.push({ icon: ICON.gauge, label: L.sched1h,
+                 fn: () => sched(Math.floor(Date.now() / 1000) + 3600) });
+    items.push({ icon: ICON.moon, label: L.schedTonight, fn: () => sched(at(2, 0)) });
+    items.push({ icon: ICON.sun, label: L.schedTomorrow, fn: () => sched(at(9, 1)) });
+  }
   if (!["completed", "checksum_failed"].includes(d.status)) {
     items.push({ sep: true, label: L.priority });
     [["high", ICON.flame, L.prioHigh],
@@ -592,7 +678,8 @@ function updateRow(d) {
 
   const chipLabel = { downloading: L.downloading, paused: L.paused,
     queued: L.queued, completed: L.done, failed: L.failed,
-    cancelled: L.cancelled, checksum_failed: L.checksumFailed }[d.status];
+    cancelled: L.cancelled, checksum_failed: L.checksumFailed,
+    scheduled: L.scheduled }[d.status];
   setText(r, "chip", r.chip, chipLabel);
   const chipCls = "chip " + d.status;
   if (r.last.chipCls !== chipCls) { r.last.chipCls = chipCls; r.chip.className = chipCls; }
@@ -615,6 +702,10 @@ function updateRow(d) {
   else if (d.downloaded) parts.push(fmtBytes(d.downloaded));
   if (d.status === "downloading" && d.eta != null && fmtEta(d.eta))
     parts.push(`${fmtEta(d.eta)} ${L.left}`);
+  if (d.status === "scheduled" && d.scheduled_at)
+    parts.push(new Date(d.scheduled_at * 1000).toLocaleString(
+      settings.lang === "fa" ? "fa-IR" : "en-US",
+      { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
   if ((d.status === "failed" || d.status === "checksum_failed") && d.error)
     parts.push(`<span class="err">${esc(d.error)}</span>`);
   setHtml(r, "meta", r.meta,
@@ -689,7 +780,7 @@ function renderList() {
    downloads whose sizes are all unknown show an indeterminate thread. */
 function computeOverall() {
   const inflight = downloads.filter(d =>
-    ["downloading", "queued", "paused"].includes(d.status));
+    ["downloading", "queued", "paused", "scheduled"].includes(d.status));
   const known = inflight.filter(d => d.total > 0);
   if (known.length) {
     const total = known.reduce((a, d) => a + d.total, 0);
@@ -972,11 +1063,20 @@ function openSheet() {
       ${row(ICON.gauge, L.setSpeedLimit, `
         <input type="number" id="set-speed_limit" min="0" step="0.1" value="${limitMBs}">
         <span class="unit">${L.mbps}</span>`)}
+      ${row(ICON.lang, L.setProxy, `
+        <input type="text" id="set-proxy" class="set-text" autocomplete="off"
+               spellcheck="false" placeholder="socks5://127.0.0.1:1080"
+               value="${esc(s.proxy_url || "")}">`)}
     </div>
     <h3 class="set-section">${L.secBehavior}</h3>
     <div class="set-group">
       ${sw("auto_sort", ICON.sort, L.setSort)}
       ${sw("clipboard_watch", ICON.copy, L.setClip)}
+      ${sw("extension_listener", ICON.open, L.setExt)}
+      ${row(ICON.moon, L.setAfter,
+        seg("set-after", [["none", L.afterNone], ["sleep", L.afterSleep],
+                          ["shutdown", L.afterShutdown]],
+            s.after_complete || "none"))}
     </div>`;
 
   /* theme + language: instant apply, persisted like before */
@@ -1018,6 +1118,18 @@ function openSheet() {
   $("set-speed_limit").onchange = e => persist({
     speed_limit_bps: Math.round(
       Math.max(0, parseFloat(e.target.value) || 0) * 1048576) });
+  $("set-proxy").onchange = async e => {
+    const ok = await persist({ proxy_url: e.target.value.trim() });
+    if (!ok) e.target.value = settings.proxy_url || "";
+  };
+  $("set-extension_listener").onchange = e =>
+    persist({ extension_listener: e.target.checked });
+  $("set-after").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    if (settings.after_complete === b.dataset.v) return;
+    $("set-after").querySelectorAll("button").forEach(x =>
+      x.classList.toggle("sel", x === b));
+    await persist({ after_complete: b.dataset.v });
+  });
   $("set-auto_sort").onchange = e => persist({ auto_sort: e.target.checked });
   $("set-clipboard_watch").onchange = e =>
     persist({ clipboard_watch: e.target.checked });
@@ -1045,10 +1157,10 @@ document.addEventListener("keydown", e => {
 
 /* ---------- toast ---------- */
 let toastTimer = null;
-function toast(text, action) {
+function toast(text, action, actionLabel) {
   const el = $("toast"), yes = $("toastYes");
   $("toastText").textContent = text;
-  yes.textContent = t().add;
+  yes.textContent = actionLabel || t().add;
   yes.classList.toggle("hidden", !action);
   yes.onclick = action ? () => { el.classList.add("hidden"); action(); } : null;
   el.classList.remove("hidden");
@@ -1095,6 +1207,10 @@ function renderChrome() {
   $("advBtn").title = L.advanced;
   $("advNameLabel").textContent = L.advName;
   $("advChecksumLabel").textContent = L.advChecksum;
+  $("advCookieLabel").textContent = L.advCookie;
+  $("advRefererLabel").textContent = L.advReferer;
+  $("advUALabel").textContent = L.advUA;
+  $("advWhenLabel").textContent = L.advWhen;
   $("emptyTitle").textContent = L.emptyTitle;
   $("tryLinkBtn").textContent = L.tryLink;
   $("dropText").textContent = L.drop;
@@ -1167,13 +1283,20 @@ $("clearBtn").onclick = () => setDropState("idle");
 $("addBtn").onclick = () => {
   const v = previewUrls.length ? previewUrls.join("\n") : $("pasteInput").value;
   if (!v.trim()) return;
+  const when = $("advWhen").value
+    ? Math.floor(new Date($("advWhen").value).getTime() / 1000) : 0;
   const opts = {
     filename: $("advName").value.trim() || undefined,
     checksum: $("advChecksum").value.trim() || undefined,
+    cookie: $("advCookie").value.trim() || undefined,
+    referer: $("advReferer").value.trim() || undefined,
+    userAgent: $("advUA").value.trim() || undefined,
+    scheduledAt: when > Date.now() / 1000 ? when : undefined,
   };
   const wasPreview = previewUrls.length > 0;
   setDropState("idle");
-  $("advName").value = ""; $("advChecksum").value = "";
+  ["advName", "advChecksum", "advCookie", "advReferer", "advUA", "advWhen"]
+    .forEach(id => { $(id).value = ""; });
   addFromText(v, opts).then(ok => {
     if (ok) return;                       // failed: give it back
     if (wasPreview) showPreview(v.split("\n"));
@@ -1211,7 +1334,7 @@ $("sortBtn").onclick = e => {
 document.addEventListener("paste", e => {
   if (e.target.closest?.("input, textarea") || !$("sheet").classList.contains("hidden")) return;
   const text = e.clipboardData?.getData("text");
-  if (!/(https?|ftp):\/\/|www\./i.test(text || "")) return;
+  if (!/(https?|ftp):\/\/|www\.|^\s*curl\b/i.test(text || "")) return;
   e.preventDefault();
   addFromText(text);
 });
@@ -1303,6 +1426,16 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
   await refresh();
   try { await listen("download-updated", e => onProgress(e.payload)); }
   catch (_) { /* safety tick below still refreshes while active */ }
+  try {
+    await listen("extension-download", e => {
+      toast(t().extAdded(e.payload?.filename || ""));
+      refresh();
+    });
+    await listen("extension-error", e => toast(String(e.payload)));
+    await listen("shutdown-pending", e =>
+      toast(t().shutdownPending(e.payload),
+            () => invoke("cancel_shutdown"), t().cancel));
+  } catch (_) { /* older backend */ }
 
   let tick = 0;
   setInterval(() => {           // single 1s housekeeping tick

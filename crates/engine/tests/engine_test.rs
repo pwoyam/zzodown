@@ -829,3 +829,198 @@ async fn queued_download_can_pause_and_resume() {
     );
     assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), data);
 }
+
+// ---- headers / curl / batch / proxy / schedule (0.9) ----
+
+#[test]
+fn curl_command_parsing() {
+    use zzodown_engine::parse_curl;
+    let cmd = parse_curl(
+        "curl 'https://cdn.example.com/f.zip?x=1' \\\n  -H 'Cookie: session=abc; theme=dark' \\\n  -H 'Referer: https://example.com/page' \\\n  -H 'User-Agent: Mozilla/5.0' \\\n  -H 'Accept: */*' --compressed",
+    )
+    .unwrap();
+    assert_eq!(cmd.url, "https://cdn.example.com/f.zip?x=1");
+    assert_eq!(cmd.headers.cookie, "session=abc; theme=dark");
+    assert_eq!(cmd.headers.referer, "https://example.com/page");
+    assert_eq!(cmd.headers.user_agent, "Mozilla/5.0");
+    assert_eq!(cmd.headers.extra, vec![("Accept".into(), "*/*".into())]);
+
+    let cmd2 = parse_curl(
+        "curl -b \"a=1\" -e https://ref.example/ -A \"MyAgent/2\" -o out.bin https://x.example/dl",
+    )
+    .unwrap();
+    assert_eq!(cmd2.headers.cookie, "a=1");
+    assert_eq!(cmd2.headers.referer, "https://ref.example/");
+    assert_eq!(cmd2.headers.user_agent, "MyAgent/2");
+    assert_eq!(cmd2.filename.as_deref(), Some("out.bin"));
+
+    assert!(parse_curl("https://example.com/file.zip").is_none());
+    assert!(parse_curl("wget https://example.com/file.zip").is_none());
+}
+
+#[test]
+fn batch_pattern_expansion() {
+    use zzodown_engine::expand_batch_pattern;
+    assert_eq!(
+        expand_batch_pattern("https://x/f[001-003].zip"),
+        vec![
+            "https://x/f001.zip",
+            "https://x/f002.zip",
+            "https://x/f003.zip"
+        ]
+    );
+    assert_eq!(
+        expand_batch_pattern("https://x/f[1-6:2].zip"),
+        vec!["https://x/f1.zip", "https://x/f3.zip", "https://x/f5.zip"]
+    );
+    assert_eq!(
+        expand_batch_pattern("https://x/f[3-1].zip"),
+        vec!["https://x/f3.zip", "https://x/f2.zip", "https://x/f1.zip"]
+    );
+    assert_eq!(
+        expand_batch_pattern("https://x/plain.zip"),
+        vec!["https://x/plain.zip"]
+    );
+    assert_eq!(expand_batch_pattern("https://x/f[1-9999].zip").len(), 500);
+}
+
+/// Server that 403s unless the request carries the right cookie.
+async fn serve_cookie_gated(data: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let data = data.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    match sock.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                if !req.contains("cookie: session=secret") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"gated.bin\"\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                if !req.starts_with("head") {
+                    let _ = sock.write_all(&data).await;
+                }
+            });
+        }
+    });
+    format!("http://{addr}/gated.bin")
+}
+
+#[tokio::test]
+async fn custom_headers_unlock_cookie_gated_download() {
+    use zzodown_engine::DownloadHeaders;
+    let data = payload(300_000);
+    let url = serve_cookie_gated(data.clone()).await;
+    let mgr = Arc::new(DownloadManager::new());
+    let dir = tmpdir("headers");
+    // Without the cookie the probe is rejected.
+    assert!(mgr.add(&url, &dir, 4, false).await.is_err());
+    let info = mgr
+        .add_with_options(
+            &url,
+            &dir,
+            AddOptions {
+                headers: DownloadHeaders {
+                    cookie: "session=secret".into(),
+                    referer: "https://example.com/".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(info.has_headers);
+    wait_status(&mgr, &info.id, &["completed"]).await;
+    let got = std::fs::read(dir.join("gated.bin")).unwrap();
+    assert_eq!(got, data);
+}
+
+#[tokio::test]
+async fn proxy_setting_validates_and_applies() {
+    let mgr = DownloadManager::new();
+    assert!(mgr.set_proxy(Some("ftp://127.0.0.1:21")).is_err());
+    assert!(mgr.set_proxy(Some("socks5://127.0.0.1:1080")).is_ok());
+    assert_eq!(mgr.proxy().as_deref(), Some("socks5://127.0.0.1:1080"));
+    assert!(mgr
+        .set_proxy(Some("http://user:pass@127.0.0.1:8080"))
+        .is_ok());
+    assert!(mgr.set_proxy(None).is_ok());
+    assert_eq!(mgr.proxy(), None);
+}
+
+#[tokio::test]
+async fn scheduled_download_starts_when_due() {
+    let data = payload(200_000);
+    let url = serve(data.clone(), "range").await;
+    let mgr = Arc::new(DownloadManager::new());
+    let dir = tmpdir("schedule");
+    let at = zzodown_engine::unix_now_secs() + 2;
+    let info = mgr
+        .add_with_options(
+            &url,
+            &dir,
+            AddOptions {
+                scheduled_at: Some(at),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(info.status, "scheduled");
+    assert_eq!(info.scheduled_at, Some(at));
+    // Not started yet.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let now = mgr.info(&info.id).unwrap();
+    assert_eq!(now.status, "scheduled");
+    assert_eq!(now.downloaded, 0);
+    // Starts on its own when due and completes.
+    wait_status(&mgr, &info.id, &["completed"]).await;
+    assert_eq!(std::fs::read(dir.join("testfile.bin")).unwrap(), data);
+}
+
+#[tokio::test]
+async fn set_schedule_and_pause_scheduled() {
+    let data = payload(100_000);
+    let url = serve(data, "range").await;
+    let mgr = Arc::new(DownloadManager::new());
+    mgr.set_max_concurrent(1);
+    let dir = tmpdir("schedule2");
+    let info = mgr.add(&url, &dir, 2, false).await.unwrap();
+    mgr.pause(&info.id).await.unwrap();
+    let at = zzodown_engine::unix_now_secs() + 3600;
+    let info = mgr.set_schedule(&info.id, at).unwrap();
+    assert_eq!(info.status, "scheduled");
+    let info = mgr.pause(&info.id).await.unwrap();
+    assert_eq!(info.status, "paused");
+    assert_eq!(info.scheduled_at, None);
+    // Scheduling in the past starts it.
+    let info = mgr
+        .set_schedule(&info.id, zzodown_engine::unix_now_secs() - 5)
+        .unwrap();
+    assert!(["queued", "downloading", "completed"].contains(&info.status.as_str()));
+    wait_status(&mgr, &info.id, &["completed"]).await;
+}
