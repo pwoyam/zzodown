@@ -566,3 +566,88 @@ html:not([data-theme=dark]) .overall-tip{border-color:#fff8f0;
 @media(max-width:760px){.speed-orb{width:50px;height:50px}.orb-core{inset:20px}
   .drop-btn{width:min(248px,100%)}.drop-btn.manual,.drop-btn.preview,.drop-btn.drag-over{width:100%}}
 @media(prefers-reduced-motion:reduce){.orb-comet,.speed-orb.live .orb-ring.r1{animation:none}}
+
+/* ===== Files: one unified panel =====
+   Filters, bulk actions, sort, rows and the empty state live in a
+   single card with one header, one divider rhythm, one button style. */
+.files-panel{margin-top:22px;border:1px solid var(--line);border-radius:20px;
+  background:var(--card);box-shadow:var(--shadow);overflow:hidden;
+  animation:rise .6s .26s var(--ease) both}
+.files-head{display:flex;align-items:center;justify-content:space-between;
+  gap:14px;flex-wrap:wrap;padding:12px 14px;
+  border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,rgba(249,115,22,.045),transparent)}
+/* filter segmented control: quiet track, charcoal selected pill */
+.files-head .filter-tabs{display:flex;gap:2px;padding:3px;border:0;border-radius:12px;
+  background:var(--fill);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+.files-head .seg-tab{display:inline-flex;align-items:center;gap:6px;
+  padding:7px 13px;border-radius:9px;font-size:13px;font-weight:550;
+  color:var(--muted);transition:color .25s,background .3s var(--ease),
+  transform .35s var(--spring)}
+.files-head .seg-tab svg{width:15px;height:15px;opacity:.75}
+.files-head .seg-tab:hover{color:var(--text);transform:translateY(-1px)}
+.files-head .seg-tab.sel{background:#232323;color:#fff3e4;box-shadow:0 4px 12px rgba(35,35,35,.22)}
+[data-theme=dark] .files-head .seg-tab.sel{background:#fff3e4;color:#232323;
+  box-shadow:0 4px 12px rgba(0,0,0,.35)}
+.files-head .seg-tab .n{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;
+  font-weight:700;min-width:19px;text-align:center;padding:1px 5px;border-radius:99px;
+  background:rgba(35,35,35,.08);color:inherit}
+[data-theme=dark] .files-head .seg-tab .n{background:rgba(255,243,228,.12)}
+.files-head .seg-tab.sel .n{background:var(--orange);color:#fff}
+/* bulk actions + sort: one ghost tool-button style, hairline separated */
+.files-actions{display:flex;align-items:center;gap:6px}
+.files-sep{width:1px;height:20px;margin:0 3px;background:var(--line)}
+.tool-btn{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;
+  border:1px solid transparent;border-radius:10px;font-size:12.5px;font-weight:550;
+  color:var(--muted);white-space:nowrap;
+  transition:color .25s,background .25s,border-color .25s,transform .35s var(--spring)}
+.tool-btn svg{width:15px;height:15px}
+.tool-btn:hover:not(:disabled){color:#c24e02;background:rgba(249,115,22,.1);
+  border-color:rgba(249,115,22,.35);transform:translateY(-1px)}
+[data-theme=dark] .tool-btn:hover:not(:disabled){color:#fb923c}
+.tool-btn:disabled{opacity:.32;cursor:default}
+/* rows: same grid, same rhythm, inside the panel */
+.files-list{padding:2px 10px}
+.files-list .row{display:grid;grid-template-columns:46px minmax(0,1fr) 78px auto;
+  align-items:center;gap:15px;padding:15px 8px;border-bottom:1px solid var(--line);
+  border-radius:14px;transition:background .25s var(--ease),opacity .3s,transform .35s var(--ease)}
+.files-list .row:last-child{border-bottom:0}
+.files-list .row:hover{background:rgba(249,115,22,.045)}
+.files-list .file-icon{width:44px;height:50px;border-radius:10px}
+.files-list .row-name{font-size:14px}
+.files-list .row-meta{font-size:11.5px}
+.files-list .segments{height:6px;margin-top:8px}
+.files-list .row-side{width:78px}
+.files-list .row-pct{font-size:15px}
+.files-list .row-speed{font-size:11.5px}
+/* row actions: one tidy capsule, revealed together */
+.files-list .row-actions{display:flex;gap:2px;padding:3px;border-radius:99px;
+  border:1px solid var(--line);background:var(--card);
+  opacity:0;transform:translateX(6px) scale(.96);
+  transition:opacity .28s var(--ease),transform .4s var(--spring)}
+.files-list .row:hover .row-actions,.files-list .row:focus-within .row-actions{
+  opacity:1;transform:none}
+@media(hover:none){.files-list .row-actions{opacity:1;transform:none}}
+.files-list .icon-btn{width:30px;height:30px;border-radius:50%;color:var(--muted)}
+.files-list .icon-btn svg{width:15px;height:15px}
+.files-list .icon-btn:hover{background:rgba(249,115,22,.13);color:#c24e02;transform:scale(1.08)}
+[data-theme=dark] .files-list .icon-btn:hover{color:#fb923c}
+.files-list .icon-btn.primary-btn-act.primary{background:var(--orange);color:#fff;
+  box-shadow:0 4px 12px rgba(249,115,22,.35)}
+.files-list .icon-btn.primary-btn-act.primary:hover{background:#ff8426;color:#fff}
+/* empty state: part of the panel, not a separate card */
+.files-panel .empty{padding:40px 20px 44px}
+.files-panel .empty svg{width:132px;height:99px}
+@media(max-width:760px){
+  .files-head{padding:10px}
+  .files-head .seg-tab{padding:7px 9px}
+  .files-head .seg-tab .lbl{display:none}
+  .files-head .seg-tab.sel .lbl{display:inline}
+  .tool-btn{padding:0 9px}
+  .tool-btn .lbl{display:none}
+  .files-list{padding:2px 4px}
+  .files-list .row{grid-template-columns:40px minmax(0,1fr) 62px auto;gap:11px;padding:13px 6px}
+  .files-list .file-icon{width:38px;height:44px}
+  .files-list .row-side{width:62px}
+  .files-list .chip{display:none}
+}

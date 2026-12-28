@@ -56,7 +56,7 @@
   <main class="content">
     <!-- Download button: drop a link on it, or click to grab the copied link -->
     <header class="toolbar">
-      <div class="drop-btn" id="dropBtn" role="button" tabindex="0" aria-label="Download">
+      <div class="drop-btn" id="dropBtn" role="button" tabindex="0" aria-label="Type a link">
         <span class="drop-ico" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4.5 19.5h15"/></svg>
         </span>
@@ -72,7 +72,6 @@
         <button id="advBtn" class="adv-btn" aria-expanded="false" aria-controls="advPanel"></button>
         <button id="addBtn" class="primary-btn hidden"></button>
       </div>
-      <div class="drop-hint"><button id="manualBtn" class="manual-btn"></button></div>
     </header>
     <!-- Advanced: rename + checksum (hidden by default) -->
     <section id="advPanel" class="adv-panel hidden">
@@ -89,17 +88,18 @@
 
 
 
-    <div class="section-head">
-      <nav class="filter-tabs" id="filterTabs" role="tablist"></nav>
-      <div class="section-actions">
-        <button class="pill-btn small" id="pauseAllBtn"></button>
-        <button class="pill-btn small" id="resumeAllBtn"></button>
-        <button class="pill-btn small" id="sortBtn" aria-haspopup="menu"></button>
+    <!-- Files: one unified panel — filters, actions, rows, empty state -->
+    <section class="files-panel" id="listCard">
+      <div class="files-head">
+        <nav class="filter-tabs" id="filterTabs" role="tablist"></nav>
+        <div class="files-actions">
+          <button class="tool-btn" id="pauseAllBtn"></button>
+          <button class="tool-btn" id="resumeAllBtn"></button>
+          <span class="files-sep" aria-hidden="true"></span>
+          <button class="tool-btn" id="sortBtn" aria-haspopup="menu"></button>
+        </div>
       </div>
-    </div>
-
-    <section class="group-card" id="listCard">
-      <div id="list"></div>
+      <div id="list" class="files-list"></div>
       <div id="empty" class="empty hidden">
         <svg class="empty-folder" viewBox="0 0 160 120" aria-hidden="true">
           <ellipse cx="80" cy="106" rx="48" ry="6" fill="#232323" opacity=".12"/>

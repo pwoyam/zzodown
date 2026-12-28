@@ -60,7 +60,7 @@ const I18N = {
     statActive: "Active", statDone: "Completed", statTotal: "Downloaded",
     overallDone: "done", overallLeft: "left", overallIdle: "overall",
     clipFound: "Link copied — download it?",
-    dropTitle: "Download",
+    dropTitle: "Type a link",
     dropSub: "or click — I'll grab the link you copied",
     dropHint: "Drag from your browser, or copy a link and click the button.",
     manual: "Type a link", clipNone: "No link in your clipboard — type or paste it here",
@@ -115,7 +115,7 @@ const I18N = {
     statActive: "فعال", statDone: "تمام‌شده", statTotal: "دانلود شده",
     overallDone: "رفته", overallLeft: "مانده", overallIdle: "مجموع",
     clipFound: "لینک کپی شد — دانلودش کنم؟",
-    dropTitle: "دانلود",
+    dropTitle: "لینک را وارد کن",
     dropSub: "یا کلیک کن — لینکی که کپی کردی را خودم برمی‌دارم",
     dropHint: "از مرورگر بکش و رها کن، یا لینک را کپی کن و روی دکمه بزن.",
     manual: "تایپ لینک", clipNone: "در کلیپ‌بورد لینکی نیست — اینجا تایپ یا پیست کن",
@@ -1065,7 +1065,7 @@ function renderChrome() {
   $("pasteInput").placeholder = L.placeholder;
   $("addBtn").textContent = L.add;
   $("dropTitle").textContent = L.dropTitle;
-  $("manualBtn").textContent = L.manual;
+  $("dropBtn").setAttribute("aria-label", L.dropTitle);
   $("clearBtn").innerHTML = ICON.x;
   if (previewUrls.length) $("prevName").textContent = previewLabel();
   $("advBtn").innerHTML = ICON.sliders;
@@ -1139,7 +1139,6 @@ $("dropBtn").addEventListener("keydown", e => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("dropBtn").click(); }
   if (e.key === "Escape") setDropState("idle");
 });
-$("manualBtn").onclick = () => { setDropState("manual"); $("pasteInput").focus(); };
 $("clearBtn").onclick = () => setDropState("idle");
 $("addBtn").onclick = () => {
   const v = previewUrls.length ? previewUrls.join("\n") : $("pasteInput").value;
