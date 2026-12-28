@@ -24,18 +24,26 @@
   </header>
 
   <main class="content">
-    <!-- Glassy wavy paste pill -->
+    <!-- Download button: drop a link on it, or click to grab the copied link -->
     <header class="toolbar">
-      <div class="paste-pill" id="pastePill">
-        <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>
-          <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
-        </svg>
-        <input id="pasteInput" type="text" autocomplete="off" spellcheck="false">
+      <div class="drop-btn" id="dropBtn" role="button" tabindex="0" aria-label="Download">
+        <span class="drop-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4.5 19.5h15"/></svg>
+        </span>
+        <span class="drop-text" id="dropTextWrap">
+          <b id="dropTitle"></b>
+          <small id="dropSub"></small>
+        </span>
+        <span class="drop-preview hidden" id="dropPreview">
+          <b id="prevName"></b>
+          <small id="prevUrl"></small>
+        </span>
+        <input id="pasteInput" class="hidden" type="text" autocomplete="off" spellcheck="false">
+        <button id="clearBtn" class="adv-btn hidden" aria-label="Clear"></button>
         <button id="advBtn" class="adv-btn" aria-expanded="false" aria-controls="advPanel"></button>
-        <button id="addBtn" class="primary-btn"></button>
+        <button id="addBtn" class="primary-btn hidden"></button>
       </div>
+      <div class="drop-hint"><span id="dropHint"></span><button id="manualBtn" class="manual-btn"></button></div>
     </header>
 
     <!-- Advanced: rename + checksum (hidden by default) -->

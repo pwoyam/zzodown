@@ -35,7 +35,7 @@ const RENDER_MS = 250; // coalesce progress -> max ~4 DOM updates/sec
 
 const I18N = {
   en: {
-    placeholder: "Paste anything — a link, a message, a whole chat…",
+    placeholder: "Paste or type a link…",
     add: "Download", downloads: "Downloads",
     all: "All", downloading: "Downloading", completed: "Completed",
     paused: "Paused", queued: "Queued", cancelled: "Cancelled",
@@ -59,6 +59,11 @@ const I18N = {
     idle: "Ready when you are",
     statActive: "Active", statDone: "Completed", statTotal: "Downloaded",
     clipFound: "Link copied — download it?",
+    dropTitle: "Drop a link here",
+    dropSub: "or click — I'll grab the link you copied",
+    dropHint: "Drag from your browser, or copy a link and click the button.",
+    manual: "Type it instead", clipNone: "No link in your clipboard — type or paste it here",
+    ready: n => n === 1 ? "Ready to download" : `${n} links ready to download`,
     drop: "Drop to download",
     added: n => n === 1 ? "1 download started" : `${n} downloads started`,
     noLink: "No link found in that text",
@@ -79,7 +84,7 @@ const I18N = {
     save: "Save", actions: "Actions",
   },
   fa: {
-    placeholder: "هر چیزی بچسبان — لینک، پیام، حتی کل چت…",
+    placeholder: "لینک را پیست یا تایپ کن…",
     add: "دانلود", downloads: "دانلودها",
     all: "همه", downloading: "در حال دانلود", completed: "تمام‌شده",
     paused: "متوقف", queued: "در صف", cancelled: "لغو شده",
@@ -103,6 +108,11 @@ const I18N = {
     idle: "آماده‌ام، لینک را بده",
     statActive: "فعال", statDone: "تمام‌شده", statTotal: "دانلود شده",
     clipFound: "لینک کپی شد — دانلودش کنم؟",
+    dropTitle: "لینک را اینجا رها کن",
+    dropSub: "یا کلیک کن — لینکی که کپی کردی را خودم برمی‌دارم",
+    dropHint: "از مرورگر بکش و رها کن، یا لینک را کپی کن و روی دکمه بزن.",
+    manual: "خودم تایپ می‌کنم", clipNone: "در کلیپ‌بورد لینکی نیست — اینجا تایپ یا پیست کن",
+    ready: n => n === 1 ? "آماده دانلود" : `${n} لینک آماده دانلود است`,
     drop: "رها کن تا دانلود شود",
     added: n => n === 1 ? "۱ دانلود شروع شد" : `${n} دانلود شروع شد`,
     noLink: "لینکی در آن متن پیدا نشد",
@@ -921,6 +931,12 @@ function renderChrome() {
   document.documentElement.dir = "ltr"; /* fa: texts only, layout never mirrors */
   $("pasteInput").placeholder = L.placeholder;
   $("addBtn").textContent = L.add;
+  $("dropTitle").textContent = L.dropTitle;
+  $("dropSub").textContent = L.dropSub;
+  $("dropHint").textContent = L.dropHint;
+  $("manualBtn").textContent = L.manual;
+  $("clearBtn").innerHTML = ICON.x;
+  if (previewUrls.length) $("prevName").textContent = previewLabel();
   $("advBtn").innerHTML = ICON.sliders;
   $("advBtn").title = L.advanced;
   $("advNameLabel").textContent = L.advName;
@@ -947,26 +963,78 @@ function renderAll() {
   renderList();
 }
 
-/* ---------- toolbar / section events ---------- */
+/* ---------- download button: drop / click-grab-clipboard / manual ---------- */
+let previewUrls = [];   // links grabbed from clipboard, awaiting confirm
+function previewLabel() {
+  if (previewUrls.length !== 1) return t().ready(previewUrls.length);
+  try {
+    const seg = decodeURIComponent(
+      new URL(previewUrls[0]).pathname.split("/").filter(Boolean).pop() || "");
+    return seg || t().ready(1);
+  } catch (_) { return t().ready(1); }
+}
+function setDropState(state) {           // idle | preview | manual
+  $("dropTextWrap").classList.toggle("hidden", state !== "idle");
+  $("dropPreview").classList.toggle("hidden", state !== "preview");
+  $("pasteInput").classList.toggle("hidden", state !== "manual");
+  $("addBtn").classList.toggle("hidden", state === "idle");
+  $("clearBtn").classList.toggle("hidden", state === "idle");
+  $("dropBtn").classList.toggle("manual", state === "manual");
+  if (state !== "preview") previewUrls = [];
+  if (state === "idle") $("pasteInput").value = "";
+}
+function showPreview(urls) {
+  previewUrls = urls;
+  $("prevName").textContent = previewLabel();
+  $("prevUrl").textContent = urls[0] + (urls.length > 1 ? `  +${urls.length - 1}` : "");
+  setDropState("preview");
+  $("dropBtn").classList.remove("pop"); void $("dropBtn").offsetWidth;
+  $("dropBtn").classList.add("pop");
+}
+async function grabClipboard() {
+  const text = await readClipboard();
+  let urls = [];
+  try {
+    urls = ((await invoke("extract_urls", { text: text || "" })) || [])
+      .map(u => typeof u === "string" ? u : u?.url).filter(Boolean);
+  } catch (_) { /* fall through */ }
+  if (urls.length) { lastClipboard = text; showPreview(urls); }
+  else { toast(t().clipNone); setDropState("manual"); $("pasteInput").focus(); }
+}
+$("dropBtn").addEventListener("click", e => {
+  if (e.target.closest("button, input")) return;
+  if (!$("pasteInput").classList.contains("hidden")) return; // typing
+  if (previewUrls.length) { $("addBtn").click(); return; }  // confirm
+  grabClipboard();
+});
+$("dropBtn").addEventListener("keydown", e => {
+  if (e.target !== $("dropBtn")) return;
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("dropBtn").click(); }
+  if (e.key === "Escape") setDropState("idle");
+});
+$("manualBtn").onclick = () => { setDropState("manual"); $("pasteInput").focus(); };
+$("clearBtn").onclick = () => setDropState("idle");
 $("addBtn").onclick = () => {
-  const v = $("pasteInput").value;
+  const v = previewUrls.length ? previewUrls.join("\n") : $("pasteInput").value;
   if (!v.trim()) return;
   const opts = {
     filename: $("advName").value.trim() || undefined,
     checksum: $("advChecksum").value.trim() || undefined,
   };
-  $("pasteInput").value = "";
-  $("advName").value = "";
-  $("advChecksum").value = "";
+  const wasPreview = previewUrls.length > 0;
+  setDropState("idle");
+  $("advName").value = ""; $("advChecksum").value = "";
   addFromText(v, opts).then(ok => {
-    if (ok || $("pasteInput").value) return; // failed: give the input back
-    $("pasteInput").value = v;
+    if (ok) return;                       // failed: give it back
+    if (wasPreview) showPreview(v.split("\n"));
+    else { setDropState("manual"); $("pasteInput").value = v; }
     $("advName").value = opts.filename || "";
     $("advChecksum").value = opts.checksum || "";
   });
 };
 $("pasteInput").addEventListener("keydown", e => {
   if (e.key === "Enter") $("addBtn").click();
+  if (e.key === "Escape") setDropState("idle");
 });
 $("advBtn").onclick = () => {
   const panel = $("advPanel");
@@ -975,11 +1043,7 @@ $("advBtn").onclick = () => {
   $("advBtn").setAttribute("aria-expanded", open);
   if (open) $("advName").focus();
 };
-$("tryLinkBtn").onclick = () => {
-  $("pasteInput").value = SAMPLE_LINK;
-  $("pasteInput").focus();
-  $("pasteInput").select();
-};
+$("tryLinkBtn").onclick = () => showPreview([SAMPLE_LINK]);
 $("pauseAllBtn").onclick = pauseAll;
 $("resumeAllBtn").onclick = resumeAll;
 $("sortBtn").onclick = e => {
@@ -1009,10 +1073,15 @@ document.addEventListener("dragenter", e => {
 document.addEventListener("dragleave", () => {
   if (--dragDepth <= 0) { dragDepth = 0; $("dropVeil").classList.add("hidden"); }
 });
-document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("dragover", e => {
+  e.preventDefault();
+  $("dropBtn").classList.toggle("drag-over",
+    !!e.target.closest?.("#dropBtn"));
+});
 document.addEventListener("drop", e => {
   e.preventDefault(); dragDepth = 0;
   $("dropVeil").classList.add("hidden");
+  $("dropBtn").classList.remove("drag-over");
   const text = e.dataTransfer.getData("text/uri-list") ||
                e.dataTransfer.getData("text/plain");
   if (text) addFromText(text);

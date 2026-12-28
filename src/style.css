@@ -221,3 +221,46 @@ input:-webkit-autofill{-webkit-box-shadow:0 0 0 60px var(--card) inset;-webkit-t
 .toast{border-radius:14px}
 .drop-veil{border-color:var(--orange);background:rgba(249,115,22,.08);color:#c24e02;backdrop-filter:none;-webkit-backdrop-filter:none;border-radius:18px}
 [data-theme=dark] .drop-veil{color:#fb923c}
+
+/* ===== Download button (drop target / click-to-grab-clipboard) ===== */
+/* Rectangle killer: the generic input:focus ring must never paint on the
+   link input; the container is the only visible shape, in every state. */
+#pasteInput,#pasteInput:focus,#pasteInput:focus-visible,#pasteInput:active{
+  -webkit-appearance:none;appearance:none;background:transparent!important;
+  border:0!important;outline:0!important;box-shadow:none!important;
+  border-radius:0;padding:0;margin:0}
+#pasteInput::selection{background:rgba(249,115,22,.3)}
+.drop-btn{position:relative;display:flex;align-items:center;gap:16px;width:100%;
+  padding:20px 20px 20px 22px;border-radius:20px;cursor:pointer;text-align:left;
+  background:var(--card);border:1.5px solid rgba(35,35,35,.3);
+  box-shadow:0 3px 0 rgba(35,35,35,.9);
+  transition:transform .4s var(--spring),box-shadow .3s var(--ease),
+             border-color .25s,background .25s}
+[data-theme=dark] .drop-btn{border-color:rgba(255,243,228,.35);box-shadow:0 3px 0 rgba(0,0,0,.85)}
+.drop-btn:hover{transform:translateY(-2px);border-color:var(--orange);
+  box-shadow:0 5px 0 rgba(35,35,35,.9),0 14px 30px rgba(249,115,22,.16)}
+.drop-btn:active{transform:translateY(1px) scale(.995);box-shadow:0 1px 0 rgba(35,35,35,.9)}
+.drop-btn:focus,.drop-btn:focus-visible{outline:0;border-color:var(--orange);
+  box-shadow:0 0 0 4px rgba(249,115,22,.22),0 3px 0 rgba(35,35,35,.9)}
+.drop-btn.drag-over{background:rgba(249,115,22,.1);border-color:var(--orange);
+  border-style:dashed;transform:scale(1.012);
+  box-shadow:0 0 0 5px rgba(249,115,22,.25),0 16px 36px rgba(249,115,22,.22)}
+.drop-btn.drag-over .drop-ico{animation:bob .55s ease-in-out infinite;background:var(--orange);color:#fff}
+.drop-btn.manual{cursor:text}
+.drop-ico{width:54px;height:54px;flex:none;border-radius:16px;display:grid;place-items:center;
+  background:#232323;color:#ff8a2a;transition:background .25s,color .25s,transform .4s var(--spring)}
+[data-theme=dark] .drop-ico{background:#fff3e4;color:#e85d04}
+.drop-btn:hover .drop-ico{transform:translateY(-2px) rotate(-3deg)}
+.drop-ico svg{width:26px;height:26px}
+.drop-text,.drop-preview{display:grid;gap:2px;flex:1;min-width:0}
+.drop-text b{font-size:17px;letter-spacing:-.02em}
+.drop-text small,.drop-preview small{color:var(--muted);font-size:12.5px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drop-preview b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext}
+.drop-preview small{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;direction:ltr;text-align:left}
+#pasteInput{flex:1;min-width:0;font-size:15px;caret-color:var(--orange)}
+#pasteInput::placeholder{color:var(--muted)}
+.drop-hint{display:flex;gap:10px;align-items:center;justify-content:center;
+  margin-top:11px;color:var(--muted);font-size:12px}
+.manual-btn{color:var(--orange);font-weight:600;font-size:12px;padding:2px 6px;border-radius:8px}
+.manual-btn:hover{background:rgba(249,115,22,.12)}
