@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use zzodown_engine::{sha256_hex, AddOptions, DownloadManager};
+use zzodown_engine::{sha256_hex, AddOptions, DownloadManager, Priority};
 
 fn payload(n: usize) -> Vec<u8> {
     (0..n).map(|i| (i % 251) as u8).collect()
@@ -369,4 +369,115 @@ async fn progress_callbacks_are_throttled() {
     let n = count.load(std::sync::atomic::Ordering::Relaxed);
     assert!(n >= 3, "expected progress callbacks, got {n}");
     assert!(n <= 14, "callbacks not throttled: {n} in ~2s");
+}
+
+#[tokio::test]
+async fn high_priority_gets_more_bandwidth() {
+    // 8 MiB each, global limit 512 KiB/s: weights 4:1, so after the
+    // pair has moved ~1 MiB together, High should hold roughly 4x
+    // the bytes of Low (assert > 2x to stay timing-robust).
+    let data = payload(8 * 1024 * 1024);
+    let base = serve(data, "range").await;
+    let dir = tmpdir("priority");
+    let mgr = Arc::new(DownloadManager::new());
+    mgr.set_speed_limit_bps(512 * 1024);
+    let opts = |priority| AddOptions {
+        connections: 4,
+        priority,
+        ..AddOptions::default()
+    };
+    let high = mgr
+        .add_with_options(
+            &base.replace("testfile.bin", "high.bin"),
+            &dir,
+            opts(Priority::High),
+        )
+        .await
+        .unwrap();
+    let low = mgr
+        .add_with_options(
+            &base.replace("testfile.bin", "low.bin"),
+            &dir,
+            opts(Priority::Low),
+        )
+        .await
+        .unwrap();
+    assert_eq!(high.priority, Priority::High);
+    assert_eq!(low.priority, Priority::Low);
+    // set_priority round-trips through the manager.
+    let bumped = mgr.set_priority(&low.id, Priority::Normal).unwrap();
+    assert_eq!(bumped.priority, Priority::Normal);
+    mgr.set_priority(&low.id, Priority::Low).unwrap();
+    assert!(mgr.set_priority("nope", Priority::High).is_err());
+
+    let mut high_done = 0;
+    let mut low_done = 0;
+    for _ in 0..200 {
+        let list = mgr.list();
+        high_done = list.iter().find(|d| d.id == high.id).unwrap().downloaded;
+        low_done = list.iter().find(|d| d.id == low.id).unwrap().downloaded;
+        if high_done + low_done >= 1024 * 1024 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        high_done + low_done >= 1024 * 1024,
+        "too slow: high={high_done} low={low_done}"
+    );
+    assert!(
+        high_done > low_done * 2,
+        "high should get ~4x low: high={high_done} low={low_done}"
+    );
+    mgr.pause_all().await;
+}
+
+#[tokio::test]
+async fn high_priority_jumps_the_queue() {
+    // One slot, a slow first download, then Low queued before High:
+    // when the slot frees, High must start before Low.
+    let data = payload(512 * 1024);
+    let base = serve(data, "slow").await;
+    let dir = tmpdir("prioqueue");
+    let mgr = Arc::new(DownloadManager::new());
+    mgr.set_max_concurrent(1);
+    let opts = |priority| AddOptions {
+        connections: 1,
+        priority,
+        ..AddOptions::default()
+    };
+    let first = mgr
+        .add_with_options(
+            &base.replace("testfile.bin", "first.bin"),
+            &dir,
+            opts(Priority::Normal),
+        )
+        .await
+        .unwrap();
+    let low = mgr
+        .add_with_options(
+            &base.replace("testfile.bin", "low.bin"),
+            &dir,
+            opts(Priority::Low),
+        )
+        .await
+        .unwrap();
+    let high = mgr
+        .add_with_options(
+            &base.replace("testfile.bin", "high.bin"),
+            &dir,
+            opts(Priority::High),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_status(&mgr, &first.id, &["completed", "error"]).await,
+        "completed"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let list = mgr.list();
+    let status = |id: &str| list.iter().find(|d| d.id == id).unwrap().status.clone();
+    assert_eq!(status(&high.id), "downloading");
+    assert_eq!(status(&low.id), "queued");
+    mgr.pause_all().await;
 }

@@ -7,8 +7,12 @@
 //! - Pause / resume / cancel, live speed + ETA via a progress callback.
 //! - Single-connection fallback when the server does not support ranges.
 //! - Category detection by extension, optional auto-sort into subfolders.
-//! - FIFO queue with a max-concurrent limit, a global speed limit
-//!   (shared token bucket), duplicate detection (same URL + folder),
+//! - Queue with a max-concurrent limit (higher priority first, then
+//!   FIFO), per-download priority (High/Normal/Low): with a global
+//!   speed limit the bandwidth is split by weight (4:2:1) via
+//!   per-download token buckets; without a limit, priority scales the
+//!   connection count (High x2 up to 32, Low /4) and queue order.
+//!   Duplicate detection (same URL + folder),
 //!   optional SHA-256 verification, pause-all / resume-all.
 //! - One shared reqwest client, bounded 64 KiB write slices, and progress
 //!   callbacks throttled to at most ~4/sec per download (state changes
@@ -74,18 +78,73 @@ pub fn normalize_checksum(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Global (all downloads, all connections) token-bucket rate limiter.
-/// `limit_bps == 0` means unlimited.
+/// Per-download priority. Weights split a global speed limit
+/// 4:2:1 (High:Normal:Low); without a limit, priority scales the
+/// connection count and queue order instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Priority {
+    pub fn weight(&self) -> u64 {
+        match self {
+            Priority::High => 4,
+            Priority::Normal => 2,
+            Priority::Low => 1,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Priority::High => "high",
+            Priority::Normal => "normal",
+            Priority::Low => "low",
+        }
+    }
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "high" => Ok(Priority::High),
+            "normal" => Ok(Priority::Normal),
+            "low" => Ok(Priority::Low),
+            other => Err(format!("unknown priority: {other}")),
+        }
+    }
+}
+
+/// Connections actually used for a download: High doubles the user's
+/// setting (cap 32), Low quarters it (floor 1), Normal keeps it.
+pub fn effective_connections(base: u32, priority: Priority) -> u32 {
+    match priority {
+        Priority::High => (base.saturating_mul(2)).clamp(1, 32),
+        Priority::Normal => base.clamp(1, 32),
+        Priority::Low => (base / 4).max(1),
+    }
+}
+
+/// One download's share of a global speed limit, by priority weight.
+/// `total_weight` is the summed weight of all running downloads.
+pub fn share_bps(limit_bps: u64, priority: Priority, total_weight: u64) -> f64 {
+    if limit_bps == 0 {
+        return 0.0; // unlimited
+    }
+    limit_bps as f64 * priority.weight() as f64 / total_weight.max(priority.weight()) as f64
+}
+
+/// Global speed limit (bytes/sec across all downloads; 0 = unlimited),
+/// enforced as weighted per-download token buckets: each running
+/// download may pass `share_bps(limit, its priority, total weight)`.
 struct RateLimiter {
     limit_bps: AtomicU64,
-    state: Mutex<(f64, Instant)>, // tokens, last refill
 }
 
 impl RateLimiter {
     fn new() -> Self {
         Self {
             limit_bps: AtomicU64::new(0),
-            state: Mutex::new((0.0, Instant::now())),
         }
     }
     fn limit(&self) -> u64 {
@@ -93,40 +152,38 @@ impl RateLimiter {
     }
     fn set_limit(&self, bps: u64) {
         self.limit_bps.store(bps, Ordering::Relaxed);
-        // No burst credit/debt carried across a limit change.
-        *self.state.lock().unwrap() = (0.0, Instant::now());
     }
-    /// Largest slice worth accounting at once at the current limit.
-    fn slice_size(&self) -> usize {
-        let limit = self.limit();
-        if limit == 0 {
+    /// Largest slice worth accounting at once at this share rate.
+    fn slice_size(&self, rate_bps: f64) -> usize {
+        if rate_bps <= 0.0 {
             MAX_SLICE
         } else {
-            ((limit / 8) as usize).clamp(1024, MAX_SLICE)
+            ((rate_bps / 8.0) as usize).clamp(1024, MAX_SLICE)
         }
     }
-    /// Wait until `bytes` may pass. Returns false if pause/cancel was
-    /// requested while waiting (caller drops the unwritten slice).
-    async fn acquire(&self, bytes: usize, dl: &Download) -> bool {
+    /// Wait until `bytes` may pass at `rate_bps` (<= 0 = unlimited).
+    /// Returns false if pause/cancel was requested while waiting
+    /// (caller drops the unwritten slice). The bucket lives on the
+    /// download, so all its segment workers share one allowance.
+    async fn acquire(&self, bytes: usize, dl: &Download, rate_bps: f64) -> bool {
         loop {
-            let limit = self.limit();
-            if limit == 0 {
+            if rate_bps <= 0.0 {
                 return true;
             }
             if dl.pause.load(Ordering::Relaxed) || dl.cancel.load(Ordering::Relaxed) {
                 return false;
             }
             let wait = {
-                let mut st = self.state.lock().unwrap();
+                let mut st = dl.bucket.lock().unwrap();
                 let now = Instant::now();
-                let capacity = (limit as f64 / 4.0).clamp(2048.0, 256.0 * 1024.0);
-                st.0 = (st.0 + now.duration_since(st.1).as_secs_f64() * limit as f64).min(capacity);
+                let capacity = (rate_bps / 4.0).clamp(2048.0, 256.0 * 1024.0);
+                st.0 = (st.0 + now.duration_since(st.1).as_secs_f64() * rate_bps).min(capacity);
                 st.1 = now;
                 if st.0 >= bytes as f64 {
                     st.0 -= bytes as f64;
                     return true;
                 }
-                Duration::from_secs_f64((bytes as f64 - st.0) / limit as f64)
+                Duration::from_secs_f64((bytes as f64 - st.0) / rate_bps)
             };
             tokio::time::sleep(wait.min(Duration::from_millis(50))).await;
         }
@@ -367,6 +424,9 @@ pub struct DownloadInfo {
     /// already existed (same URL + folder) and nothing new was started.
     #[serde(default)]
     pub duplicate: bool,
+    /// Bandwidth/queue priority: "high" | "normal" | "low".
+    #[serde(default)]
+    pub priority: Priority,
 }
 
 /// Optional per-download settings for [`DownloadManager::add_with_options`].
@@ -378,6 +438,8 @@ pub struct AddOptions {
     pub expected_sha256: Option<String>,
     /// Optional filename override (sanitized before use).
     pub filename: Option<String>,
+    /// Starting priority (default Normal).
+    pub priority: Priority,
 }
 
 impl Default for AddOptions {
@@ -387,6 +449,7 @@ impl Default for AddOptions {
             auto_sort: false,
             expected_sha256: None,
             filename: None,
+            priority: Priority::Normal,
         }
     }
 }
@@ -401,6 +464,7 @@ struct Download {
     running: AtomicBool,
     last_emit: Mutex<Option<Instant>>,
     speed_state: Mutex<(u64, Instant, f64)>, // last bytes, last time, smoothed speed
+    bucket: Mutex<(f64, Instant)>,           // weighted rate-limit tokens
 }
 
 impl Download {
@@ -466,6 +530,7 @@ impl Download {
             serde_json::json!({
                 "url": info.url, "filename": info.filename, "total": info.total,
                 "expected_sha256": info.expected_sha256,
+                "priority": info.priority.as_str(),
                 "segments": *self.segments.lock().unwrap(),
                 "single_done": self.single_done.load(Ordering::Relaxed),
             })
@@ -494,6 +559,11 @@ impl Download {
         }
         self.single_done
             .store(v["single_done"].as_u64().unwrap_or(0), Ordering::Relaxed);
+        if let Some(saved) = v["priority"].as_str() {
+            if let Ok(priority) = Priority::parse(saved) {
+                self.info.lock().unwrap().priority = priority;
+            }
+        }
         if let Some(expected) = v["expected_sha256"].as_str() {
             let mut i = self.info.lock().unwrap();
             if i.expected_sha256.is_empty() {
@@ -527,6 +597,8 @@ pub struct DownloadManager {
     active: AtomicU64,
     max_concurrent: AtomicU64,
     limiter: RateLimiter,
+    /// Summed priority weights of currently running downloads.
+    total_weight: Mutex<u64>,
     on_progress: Mutex<Option<ProgressCallback>>,
     counter: AtomicU64,
     /// Captured so sync entry points (resume, set_max_concurrent, …)
@@ -559,6 +631,7 @@ impl DownloadManager {
             active: AtomicU64::new(0),
             max_concurrent: AtomicU64::new(3),
             limiter: RateLimiter::new(),
+            total_weight: Mutex::new(0),
             on_progress: Mutex::new(None),
             counter: AtomicU64::new(0),
             runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
@@ -591,6 +664,39 @@ impl DownloadManager {
 
     pub fn set_speed_limit_bps(&self, bps: u64) {
         self.limiter.set_limit(bps);
+    }
+
+    /// This download's current share of the global limit (0 = unlimited).
+    fn share_rate(&self, dl: &Download) -> f64 {
+        let priority = dl.info.lock().unwrap().priority;
+        share_bps(
+            self.limiter.limit(),
+            priority,
+            *self.total_weight.lock().unwrap(),
+        )
+    }
+
+    /// Set a download's priority. Applies immediately to bandwidth
+    /// sharing, reorders it within the queue, and persists in the
+    /// resume sidecar. Connection-count scaling applies from the
+    /// next (re)start.
+    pub fn set_priority(&self, id: &str, priority: Priority) -> Result<DownloadInfo, String> {
+        let dl = self.get(id)?;
+        {
+            let mut total = self.total_weight.lock().unwrap();
+            let mut info = dl.info.lock().unwrap();
+            if dl.running.load(Ordering::Relaxed) {
+                *total = total
+                    .saturating_sub(info.priority.weight())
+                    .saturating_add(priority.weight());
+            }
+            info.priority = priority;
+        }
+        // No burst credit carried across a priority change.
+        *dl.bucket.lock().unwrap() = (0.0, Instant::now());
+        dl.save_state();
+        self.emit_force(&dl);
+        Ok(dl.snapshot())
     }
 
     fn remember_runtime(&self) {
@@ -647,12 +753,19 @@ impl DownloadManager {
             let next = {
                 let downloads = self.downloads.lock().unwrap();
                 let mut queue = self.queue.lock().unwrap();
-                let pos = queue.iter().position(|id| {
-                    downloads.get(id).map(|dl| {
-                        !dl.running.load(Ordering::Relaxed)
-                            && dl.info.lock().unwrap().status == "queued"
-                    }) == Some(true)
-                });
+                // Highest priority first; FIFO within the same priority.
+                let pos = queue
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, id)| {
+                        downloads.get(id).and_then(|dl| {
+                            let info = dl.info.lock().unwrap();
+                            (!dl.running.load(Ordering::Relaxed) && info.status == "queued")
+                                .then(|| (i, info.priority.weight()))
+                        })
+                    })
+                    .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+                    .map(|(i, _)| i);
                 match pos {
                     Some(p) => {
                         let id = queue.remove(p).unwrap();
@@ -681,7 +794,12 @@ impl DownloadManager {
     fn start(self: &Arc<Self>, dl: Arc<Download>) {
         dl.pause.store(false, Ordering::Relaxed);
         dl.cancel.store(false, Ordering::Relaxed);
-        dl.running.store(true, Ordering::Relaxed);
+        {
+            let mut total = self.total_weight.lock().unwrap();
+            dl.running.store(true, Ordering::Relaxed);
+            *total += dl.info.lock().unwrap().priority.weight();
+        }
+        *dl.bucket.lock().unwrap() = (0.0, Instant::now());
         self.active.fetch_add(1, Ordering::Relaxed);
         dl.set_status("downloading", "");
         {
@@ -692,7 +810,11 @@ impl DownloadManager {
         let dl2 = dl.clone();
         let task = async move {
             mgr.run(dl2.clone()).await;
-            dl2.running.store(false, Ordering::Relaxed);
+            {
+                let mut total = mgr.total_weight.lock().unwrap();
+                dl2.running.store(false, Ordering::Relaxed);
+                *total = total.saturating_sub(dl2.info.lock().unwrap().priority.weight());
+            }
             mgr.active.fetch_sub(1, Ordering::Relaxed);
             mgr.emit_force(&dl2); // final state, always
             mgr.pump(); // a slot freed: start the next queued download
@@ -849,6 +971,7 @@ impl DownloadManager {
                 expected_sha256,
                 sha256: String::new(),
                 duplicate: false,
+                priority: options.priority,
             }),
             segments: Mutex::new(Vec::new()),
             single_done: AtomicU64::new(0),
@@ -858,6 +981,7 @@ impl DownloadManager {
             running: AtomicBool::new(false),
             last_emit: Mutex::new(None),
             speed_state: Mutex::new((0, Instant::now(), 0.0)),
+            bucket: Mutex::new((0.0, Instant::now())),
         });
         // Duplicate check + insert atomically, so two simultaneous adds
         // of the same URL + folder cannot both slip through.
@@ -1065,7 +1189,11 @@ impl DownloadManager {
     async fn run_segmented(self: &Arc<Self>, dl: Arc<Download>) -> Result<(), String> {
         let (total, connections, url) = {
             let i = dl.info.lock().unwrap();
-            (i.total, i.connections, i.url.clone())
+            (
+                i.total,
+                effective_connections(i.connections, i.priority),
+                i.url.clone(),
+            )
         };
         let resumed = dl.load_state();
         if !resumed || dl.segments.lock().unwrap().is_empty() {
@@ -1204,8 +1332,8 @@ impl DownloadManager {
                             }
                             let take = (bytes.len() - offset)
                                 .min(room)
-                                .min(self.limiter.slice_size());
-                            if !self.limiter.acquire(take, &dl).await {
+                                .min(self.limiter.slice_size(self.share_rate(&dl)));
+                            if !self.limiter.acquire(take, &dl, self.share_rate(&dl)).await {
                                 return Ok(()); // paused/cancelled mid-wait
                             }
                             {
@@ -1286,8 +1414,9 @@ impl DownloadManager {
                     dl.save_state();
                     return Ok(());
                 }
-                let take = (bytes.len() - offset).min(self.limiter.slice_size());
-                if !self.limiter.acquire(take, &dl).await {
+                let take =
+                    (bytes.len() - offset).min(self.limiter.slice_size(self.share_rate(&dl)));
+                if !self.limiter.acquire(take, &dl, self.share_rate(&dl)).await {
                     dl.save_state();
                     return Ok(());
                 }
@@ -1404,6 +1533,33 @@ mod tests {
         );
         assert!(normalize_checksum("not-a-checksum").is_err());
         assert!(normalize_checksum(&"z".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn priority_weights_shares_and_connections() {
+        assert_eq!(Priority::High.weight(), 4);
+        assert_eq!(Priority::Normal.weight(), 2);
+        assert_eq!(Priority::Low.weight(), 1);
+        assert_eq!(Priority::parse("HIGH").unwrap(), Priority::High);
+        assert!(Priority::parse("urgent").is_err());
+        // 800 B/s split High+Low = 640 / 160 (4:1).
+        let total = Priority::High.weight() + Priority::Low.weight();
+        assert_eq!(share_bps(800, Priority::High, total), 640.0);
+        assert_eq!(share_bps(800, Priority::Low, total), 160.0);
+        // High+Normal+Low = 4:2:1 of 700.
+        let total = 7;
+        assert_eq!(share_bps(700, Priority::High, total), 400.0);
+        assert_eq!(share_bps(700, Priority::Normal, total), 200.0);
+        assert_eq!(share_bps(700, Priority::Low, total), 100.0);
+        // No limit = unlimited for everyone; a lone download gets all.
+        assert_eq!(share_bps(0, Priority::Low, 1), 0.0);
+        assert_eq!(share_bps(500, Priority::Low, 1), 500.0);
+        // Connection scaling.
+        assert_eq!(effective_connections(8, Priority::High), 16);
+        assert_eq!(effective_connections(24, Priority::High), 32);
+        assert_eq!(effective_connections(8, Priority::Normal), 8);
+        assert_eq!(effective_connections(8, Priority::Low), 2);
+        assert_eq!(effective_connections(2, Priority::Low), 1);
     }
 
     #[test]

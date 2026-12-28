@@ -22,6 +22,10 @@ Built with Tauri 2 (Rust engine + minimal web UI).
 - **Single-connection fallback** for servers without Range support.
 - **Queue** — max concurrent downloads (default 3), extras wait and auto-start.
 - **Speed limit**, **pause/resume all**, **duplicate detection**.
+- **Priority per download** (row menu → Priority: High / Normal / Low) — with a
+  global speed limit, bandwidth is split by weight **4:2:1**; without a limit,
+  High doubles its connections (up to 32), Low quarters them, and higher
+  priority jumps ahead in the queue.
 - **SHA-256 verification** — optional checksum per download.
 - **Completion notifications**, open file / reveal in folder / copy link.
 - **Low RAM** — throttled progress events, graph animates only while downloading.

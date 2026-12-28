@@ -7,7 +7,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use zzodown_engine::{
-    extract_urls as engine_extract_urls, AddOptions, DownloadInfo, DownloadManager,
+    extract_urls as engine_extract_urls, AddOptions, DownloadInfo, DownloadManager, Priority,
 };
 
 fn default_connections() -> u32 {
@@ -169,6 +169,19 @@ async fn pause_all(state: State<'_, AppState>) -> Result<Vec<DownloadInfo>, Stri
 #[tauri::command]
 fn resume_all(state: State<'_, AppState>) -> Vec<DownloadInfo> {
     state.manager.resume_all()
+}
+
+/// Set a download's priority: "high" | "normal" | "low".
+/// High gets a 4x bandwidth share vs Low (2x vs Normal) when a
+/// global speed limit is set, more connections otherwise, and
+/// jumps ahead in the queue.
+#[tauri::command]
+fn set_priority(
+    state: State<'_, AppState>,
+    id: String,
+    priority: String,
+) -> Result<DownloadInfo, String> {
+    state.manager.set_priority(&id, Priority::parse(&priority)?)
 }
 
 #[tauri::command]
@@ -372,7 +385,8 @@ pub fn run() {
             set_settings,
             open_file,
             reveal_download,
-            copy_link
+            copy_link,
+            set_priority
         ])
         .run(tauri::generate_context!())
         .expect("error while running zzodown");

@@ -88,6 +88,8 @@ const I18N = {
     themeLight: "Light", themeDark: "Dark", themeAuto: "Auto",
     language: "Language", languageSub: "Interface language",
     secGeneral: "General", secDownloads: "Downloads", secBehavior: "Behavior",
+    priority: "Priority", prioHigh: "High", prioNormal: "Normal", prioLow: "Low",
+    topLabel: "Downloads",
   },
   fa: {
     placeholder: "لینک را پیست یا تایپ کن…",
@@ -143,6 +145,8 @@ const I18N = {
     themeLight: "روشن", themeDark: "تاریک", themeAuto: "خودکار",
     language: "زبان", languageSub: "زبان رابط کاربری",
     secGeneral: "عمومی", secDownloads: "دانلودها", secBehavior: "رفتار",
+    priority: "اولویت", prioHigh: "بالا", prioNormal: "عادی", prioLow: "پایین",
+    topLabel: "دانلودها",
   },
 };
 
@@ -176,6 +180,9 @@ const ICON = {
   gauge: svg('<path d="M4 14a8 8 0 1 1 16 0"/><path d="M12 14l4.2-4.2"/><path d="M3 19h18"/>'),
   layers: svg('<path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/>'),
   tune: svg('<path d="M4 8h7M15 8h5M4 16h3M11 16h9"/><circle cx="13" cy="8" r="2.4" fill="currentColor" stroke="none"/><circle cx="9" cy="16" r="2.4" fill="currentColor" stroke="none"/>'),
+  flame: svg('<path d="M12 3c1 3-2.5 4.6-2.5 7a2.6 2.6 0 0 0 5.2 0c0-1-.6-1.8-1.2-2.6 2.3 1.2 3.9 3.4 3.9 6A5.4 5.4 0 0 1 6.6 13C6.6 8.8 10.6 6.6 12 3Z"/>'),
+  prioNormal: svg('<path d="m6 14 6-6 6 6"/>'),
+  prioLow: svg('<path d="m6 10 6 6 6-6"/>'),
   lang: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
 };
 
@@ -243,6 +250,8 @@ function normDownload(d, prev) {
     finished_path: d.finished_path ?? d.path ?? d.file_path
       ?? p.finished_path ?? "",
     segments: Array.isArray(d.segments) ? d.segments : p.segments,
+    priority: ["high", "normal", "low"].includes(d.priority)
+      ? d.priority : (p.priority || "normal"),
   };
 }
 function setDownloads(list) {
@@ -396,6 +405,9 @@ async function copyLink(d) {
   }
   toast(t().copied);
 }
+async function setPriority(d, priority) {
+  await act(() => invoke("set_priority", { id: d.id, priority }));
+}
 async function pauseAll() {
   await act(() => invoke("pause_all"));
 }
@@ -414,8 +426,9 @@ function openMenu(anchor, items) {
     closeMenu(); return;
   }
   menuAnchor = anchor;
-  menu.innerHTML = items.map((it, i) =>
-    `<button role="menuitem" data-i="${i}" class="${it.danger ? "danger" : ""}">
+  menu.innerHTML = items.map((it, i) => it.sep
+    ? `<div class="menu-sep"><span>${esc(it.label)}</span></div>`
+    : `<button role="menuitem" data-i="${i}" class="${it.danger ? "danger" : ""}">
        ${it.icon || ""}<span>${esc(it.label)}</span>
        ${it.check ? '<span class="check">✓</span>' : ""}
      </button>`).join("");
@@ -487,7 +500,7 @@ function buildRow(d) {
     <div class="file-icon"><span class="ext"></span></div>
     <div class="row-body">
       <div class="row-top">
-        <span class="row-name"></span><span class="chip"></span>
+        <span class="row-name"></span><span class="chip"></span><span class="prio-badge hidden"></span>
       </div>
       <div class="row-meta"></div>
       <div class="segments"></div>
@@ -502,7 +515,8 @@ function buildRow(d) {
     </div>`;
   const r = { el, id: d.id, segCount: 0, segFills: [], last: {},
     ext: el.querySelector(".ext"), name: el.querySelector(".row-name"),
-    chip: el.querySelector(".chip"), meta: el.querySelector(".row-meta"),
+    chip: el.querySelector(".chip"), prio: el.querySelector(".prio-badge"),
+    meta: el.querySelector(".row-meta"),
     segs: el.querySelector(".segments"), pct: el.querySelector(".row-pct"),
     speed: el.querySelector(".row-speed"),
     primary: el.querySelector(".primary-btn-act"),
@@ -536,6 +550,14 @@ function openRowMenu(anchor, d) {
     items.push({ icon: ICON.folder, label: L.reveal, fn: () => revealOne(d) });
   }
   items.push({ icon: ICON.copy, label: L.copyLink, fn: () => copyLink(d) });
+  if (!["completed", "checksum_failed"].includes(d.status)) {
+    items.push({ sep: true, label: L.priority });
+    [["high", ICON.flame, L.prioHigh],
+     ["normal", ICON.prioNormal, L.prioNormal],
+     ["low", ICON.prioLow, L.prioLow]].forEach(([key, icon, label]) =>
+      items.push({ icon, label, check: (d.priority || "normal") === key,
+                   fn: () => setPriority(d, key) }));
+  }
   items.push({ icon: ICON.trash, label: L.remove, danger: true,
                fn: () => removeOne(d) });
   openMenu(anchor, items);
@@ -591,6 +613,19 @@ function updateRow(d) {
   setText(r, "chip", r.chip, chipLabel);
   const chipCls = "chip " + d.status;
   if (r.last.chipCls !== chipCls) { r.last.chipCls = chipCls; r.chip.className = chipCls; }
+
+  const prioKey = (d.priority || "normal") + settings.lang;
+  if (r.last.prio !== prioKey) {
+    r.last.prio = prioKey;
+    const show = d.priority === "high" || d.priority === "low";
+    r.prio.classList.toggle("hidden", !show);
+    r.prio.className = "prio-badge " + (d.priority || "normal") +
+      (show ? "" : " hidden");
+    r.prio.innerHTML = d.priority === "high"
+      ? `${ICON.flame}<span>${L.prioHigh}</span>`
+      : `${ICON.prioLow}<span>${L.prioLow}</span>`;
+    r.prio.title = `${L.priority}: ${d.priority === "high" ? L.prioHigh : L.prioLow}`;
+  }
 
   const parts = [];
   if (d.total) parts.push(`${fmtBytes(d.downloaded)} ${L.of} ${fmtBytes(d.total)}`);
@@ -736,6 +771,11 @@ function renderHero() {
     $("overallLeftLbl").textContent = L.overallLeft;
     ov.setAttribute("aria-label",
       `${L.overallDone} / ${L.overallLeft}`);
+    const now = new Date();
+    $("topStatus").textContent =
+      now.toLocaleDateString(settings.lang === "fa" ? "fa-IR" : "en-US",
+        { weekday: "short", month: "short", day: "numeric" }) +
+      (totalBytes ? ` · ${fmtBytes(totalBytes)}` : "");
     $("pauseAllBtn").disabled = active + queued === 0;
     $("resumeAllBtn").disabled =
       !downloads.some(d => ["paused", "failed"].includes(d.status));
@@ -1075,6 +1115,7 @@ function renderChrome() {
   $("emptyTitle").textContent = L.emptyTitle;
   $("tryLinkBtn").textContent = L.tryLink;
   $("dropText").textContent = L.drop;
+  $("topLabel").textContent = L.topLabel;
   $("pauseAllBtn").innerHTML = `${ICON.pause}<span class="lbl">${L.pauseAll}</span>`;
   $("resumeAllBtn").innerHTML = `${ICON.play}<span class="lbl">${L.resumeAll}</span>`;
   const sortLabel = { newest: L.sortNewest, name: L.sortName,
