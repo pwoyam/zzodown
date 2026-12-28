@@ -58,6 +58,7 @@ const I18N = {
     queuedNow: n => n === 1 ? "1 queued" : `${n} queued`,
     idle: "Ready when you are",
     statActive: "Active", statDone: "Completed", statTotal: "Downloaded",
+    overallDone: "done", overallLeft: "left", overallIdle: "overall",
     clipFound: "Link copied — download it?",
     dropTitle: "Drop a link here",
     dropSub: "or click — I'll grab the link you copied",
@@ -107,6 +108,7 @@ const I18N = {
     queuedNow: n => n === 1 ? "۱ مورد در صف" : `${n} مورد در صف`,
     idle: "آماده‌ام، لینک را بده",
     statActive: "فعال", statDone: "تمام‌شده", statTotal: "دانلود شده",
+    overallDone: "رفته", overallLeft: "مانده", overallIdle: "مجموع",
     clipFound: "لینک کپی شد — دانلودش کنم؟",
     dropTitle: "لینک را اینجا رها کن",
     dropSub: "یا کلیک کن — لینکی که کپی کردی را خودم برمی‌دارم",
@@ -179,6 +181,9 @@ let totalSpeed = 0;
 const rows = new Map();        // id -> keyed row element + cached fields
 let speedHistory = [];         // sampled once per second, bytes/sec
 let displaySpeed = 0;          // eased value shown in the hero
+let targetOverall = null;      // 0..100, or null = idle/unknown
+let displayOverall = 0;        // eased overall percent shown in the band
+let overallState = "idle";     // idle | active | unknown | complete
 let legacyAdd = false;         // backend only speaks add_download {urls}
 
 try {
@@ -644,6 +649,46 @@ function renderList() {
 }
 
 /* ---------- speed hero + wave canvas ---------- */
+/* Overall percent across this session's in-flight downloads
+   (downloading + queued + paused) with a known size. Completed-only
+   lists read 100%; an empty list is a quiet idle dash; in-flight
+   downloads whose sizes are all unknown show an indeterminate thread. */
+function computeOverall() {
+  const inflight = downloads.filter(d =>
+    ["downloading", "queued", "paused"].includes(d.status));
+  const known = inflight.filter(d => d.total > 0);
+  if (known.length) {
+    const total = known.reduce((a, d) => a + d.total, 0);
+    const got = known.reduce(
+      (a, d) => a + Math.min(d.downloaded || 0, d.total), 0);
+    return { state: "active", pct: total ? (got / total) * 100 : 0 };
+  }
+  if (inflight.length) return { state: "unknown", pct: null };
+  if (downloads.some(d => d.status === "completed"))
+    return { state: "complete", pct: 100 };
+  return { state: "idle", pct: null };
+}
+const fmtPct = v => {
+  const s = v >= 99.95 ? "100" : v < 10 ? v.toFixed(1) : String(Math.floor(v));
+  return settings.lang === "fa" ? `${s}٪` : `${s}%`;
+};
+let overallAria = -1;
+function paintOverall() {
+  const el = $("overall");
+  const pct = Math.max(0, Math.min(100, displayOverall));
+  el.style.setProperty("--overall", (pct / 100).toFixed(4));
+  const doneTxt = targetOverall == null ? "—" : fmtPct(pct);
+  const leftTxt = targetOverall == null ? "—" : fmtPct(100 - pct);
+  if ($("overallDoneNum").textContent !== doneTxt)
+    $("overallDoneNum").textContent = doneTxt;
+  if ($("overallLeftNum").textContent !== leftTxt)
+    $("overallLeftNum").textContent = leftTxt;
+  const aria = Math.round(pct);
+  if (aria !== overallAria) {
+    overallAria = aria;
+    el.setAttribute("aria-valuenow", targetOverall == null ? 0 : aria);
+  }
+}
 let heroSig = "";
 function renderHero() {
   const L = t();
@@ -651,7 +696,9 @@ function renderHero() {
   const queued = downloads.filter(d => d.status === "queued").length;
   const done = downloads.filter(d => d.status === "completed").length;
   const totalBytes = downloads.reduce((a, d) => a + (d.downloaded || 0), 0);
-  const sig = [settings.lang, active, queued, done,
+  const overall = computeOverall();
+  targetOverall = overall.pct;
+  const sig = [settings.lang, active, queued, done, overall.state,
                fmtBytes(totalBytes)].join("|");
   if (sig !== heroSig) {
     heroSig = sig;
@@ -665,12 +712,22 @@ function renderHero() {
         <span class="txt"><b>${done}</b><span class="lbl">${L.statDone}</span></span></div>
       <div class="stat"><span class="dot total">↓</span>
         <span class="txt"><b>${fmtBytes(totalBytes)}</b><span class="lbl">${L.statTotal}</span></span></div>`;
+    overallState = overall.state;
+    const ov = $("overall");
+    ov.className = "overall " + overall.state;
+    $("overallDoneLbl").textContent =
+      overall.state === "idle" ? L.overallIdle : L.overallDone;
+    $("overallLeftLbl").textContent = L.overallLeft;
+    ov.setAttribute("aria-label",
+      `${L.overallDone} / ${L.overallLeft}`);
     $("pauseAllBtn").disabled = active + queued === 0;
     $("resumeAllBtn").disabled =
       !downloads.some(d => ["paused", "failed"].includes(d.status));
   }
-  if (reducedMotion) { displaySpeed = totalSpeed; paintSpeed(); drawWave(); }
-  else ensureLoop();
+  if (reducedMotion) {
+    displaySpeed = totalSpeed; paintSpeed(); drawWave();
+    displayOverall = targetOverall ?? 0; paintOverall();
+  } else ensureLoop();
 }
 
 function paintSpeed() {
@@ -768,8 +825,13 @@ function drawWave() {
 let rafId = null;
 function ensureLoop() {
   if (rafId != null || document.hidden || reducedMotion) return;
-  if (activeCount() === 0 && Math.abs(totalSpeed - displaySpeed) < 512) {
+  const overallSettled = targetOverall == null
+    ? displayOverall === 0
+    : Math.abs(targetOverall - displayOverall) < 0.05;
+  if (activeCount() === 0 && Math.abs(totalSpeed - displaySpeed) < 512
+      && overallSettled) {
     displaySpeed = totalSpeed; paintSpeed(); drawWave();
+    displayOverall = targetOverall ?? 0; paintOverall();
     return;
   }
   rafId = requestAnimationFrame(frame);
@@ -783,6 +845,10 @@ function frame(now) {
   displaySpeed += (totalSpeed - displaySpeed) * 0.09;
   if (Math.abs(totalSpeed - displaySpeed) < 512) displaySpeed = totalSpeed;
   paintSpeed();
+  const ovTarget = targetOverall ?? 0;
+  displayOverall += (ovTarget - displayOverall) * 0.07;
+  if (Math.abs(ovTarget - displayOverall) < 0.05) displayOverall = ovTarget;
+  paintOverall();
   wavePhase += 0.045;
   drawWave();
   ensureLoop();

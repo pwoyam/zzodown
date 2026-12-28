@@ -52,6 +52,21 @@
         <canvas id="wave" aria-hidden="true"></canvas>
         <div class="peak-tip hidden" id="peakTip"></div>
       </div>
+      <!-- Overall progress: done% — orange thread — left% -->
+      <div class="overall idle" id="overall" role="progressbar"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="overall-side">
+          <span class="overall-num" id="overallDoneNum">—</span>
+          <span class="overall-lbl" id="overallDoneLbl"></span>
+        </div>
+        <div class="overall-thread" aria-hidden="true">
+          <i class="overall-fill"></i><i class="overall-tip"></i>
+        </div>
+        <div class="overall-side overall-right">
+          <span class="overall-num" id="overallLeftNum">—</span>
+          <span class="overall-lbl" id="overallLeftLbl"></span>
+        </div>
+      </div>
     </section>
   </div><!-- /band -->
 

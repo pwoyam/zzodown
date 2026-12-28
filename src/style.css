@@ -376,3 +376,55 @@ html:not([data-theme=dark]) .band .stat .lbl{color:rgba(91,70,54,.68)}
 html:not([data-theme=dark]) .band .stat .dot{color:#e85d04;
   border-color:rgba(91,70,54,.22);background:rgba(255,253,248,.55)!important}
 html:not([data-theme=dark]) .band .peak-tip{background:#2b211a;color:#fff3e4}
+
+/* ===== Overall percent: done% — orange thread — left% ===== */
+.overall{--overall:0;display:flex;align-items:center;gap:20px;
+  margin:2px 2px 0;padding:14px 2px 4px;
+  border-top:1px solid rgba(255,243,228,.14);
+  transition:border-color .55s var(--ease),opacity .5s var(--ease)}
+html:not([data-theme=dark]) .overall{border-top-color:rgba(91,70,54,.16)}
+.overall-side{display:grid;gap:1px;min-width:92px}
+.overall-right{text-align:right;justify-items:end}
+.overall-num{font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  font-size:34px;font-weight:600;letter-spacing:-.04em;line-height:1;
+  direction:ltr;color:#fff8f0;transition:color .55s var(--ease)}
+.overall-right .overall-num{color:#ff8a2a}
+.overall-lbl{font-size:10px;font-weight:600;letter-spacing:.16em;
+  text-transform:uppercase;color:rgba(255,243,228,.55);
+  transition:color .55s var(--ease)}
+html:not([data-theme=dark]) .overall-num{color:#2b211a}
+html:not([data-theme=dark]) .overall-right .overall-num{color:#e85d04}
+html:not([data-theme=dark]) .overall-lbl{color:rgba(91,70,54,.68)}
+/* the thread: hairline track, glowing orange fill, bead at the tip */
+.overall-thread{position:relative;flex:1;height:3px;border-radius:99px;
+  background:rgba(255,243,228,.16);transition:background-color .55s var(--ease)}
+html:not([data-theme=dark]) .overall-thread{background:rgba(91,70,54,.18)}
+.overall-fill{position:absolute;inset:0;border-radius:99px;
+  background:linear-gradient(90deg,#c24e02,#f97316 55%,#ffb26b);
+  transform-origin:left center;transform:scaleX(var(--overall));
+  box-shadow:0 0 12px rgba(249,115,22,.55)}
+.overall-tip{position:absolute;top:50%;width:11px;height:11px;border-radius:50%;
+  left:calc(var(--overall) * 100%);transform:translate(-50%,-50%);
+  background:#ffb26b;border:2px solid #fff3e4;
+  box-shadow:0 0 0 4px rgba(249,115,22,.28),0 0 14px rgba(249,115,22,.8)}
+html:not([data-theme=dark]) .overall-tip{border-color:#fff8f0;
+  background:#f97316;box-shadow:0 0 0 4px rgba(249,115,22,.22),0 0 12px rgba(232,93,4,.55)}
+/* idle: quiet dash, thread asleep */
+.overall.idle{opacity:.55}
+.overall.idle .overall-tip{opacity:0}
+.overall.idle .overall-fill{box-shadow:none}
+/* unknown sizes: indeterminate shimmer along the thread */
+.overall.unknown .overall-tip{opacity:0}
+.overall.unknown .overall-fill{transform:none;
+  background:linear-gradient(90deg,transparent,rgba(249,115,22,.85),transparent);
+  background-size:38% 100%;background-repeat:no-repeat;
+  animation:overall-scan 1.6s ease-in-out infinite}
+@keyframes overall-scan{from{background-position:-40% 0}to{background-position:140% 0}}
+/* complete: full thread, gentle breathing glow on the bead */
+.overall.complete .overall-tip{animation:overall-breathe 2.6s ease-in-out infinite}
+@keyframes overall-breathe{50%{box-shadow:0 0 0 8px rgba(249,115,22,.16),0 0 20px rgba(249,115,22,.95)}}
+@media(max-width:760px){
+  .overall{gap:14px;padding-top:11px}
+  .overall-side{min-width:70px}
+  .overall-num{font-size:26px}
+}
