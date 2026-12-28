@@ -710,9 +710,11 @@ function drawWave() {
     return pt;
   });
 
+  const dark = document.documentElement.dataset.theme === "dark";
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, "rgba(249,115,22,.42)");
-  grad.addColorStop(0.65, "rgba(249,115,22,.16)");
+  /* deeper orange on the light dawn band so the wave stays legible */
+  grad.addColorStop(0, dark ? "rgba(249,115,22,.42)" : "rgba(232,93,4,.34)");
+  grad.addColorStop(0.65, dark ? "rgba(249,115,22,.16)" : "rgba(232,93,4,.15)");
   grad.addColorStop(1, "rgba(249,115,22,0)");
   ctx.beginPath();
   ctx.moveTo(pts[0][0], h);
@@ -733,9 +735,10 @@ function drawWave() {
     const [px, py] = pts[i - 1];
     ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
   });
-  ctx.strokeStyle = "#FF8A2A";
+  ctx.strokeStyle = dark ? "#FF8A2A" : "#E85D04";
   ctx.lineWidth = 2.4; ctx.lineJoin = "round";
-  ctx.shadowColor = "rgba(249,115,22,.75)"; ctx.shadowBlur = 12;
+  ctx.shadowColor = dark ? "rgba(249,115,22,.75)" : "rgba(232,93,4,.45)";
+  ctx.shadowBlur = dark ? 12 : 7;
   ctx.stroke();
   ctx.shadowBlur = 0;
 
@@ -744,8 +747,8 @@ function drawWave() {
   if (peakPt && peak > 0) {
     ctx.beginPath();
     ctx.arc(peakPt[0], peakPt[1], 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#F97316"; ctx.fill();
-    ctx.lineWidth = 2.5; ctx.strokeStyle = "#fff"; ctx.stroke();
+    ctx.fillStyle = dark ? "#F97316" : "#E85D04"; ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = dark ? "#fff" : "#FFF8F0"; ctx.stroke();
     const label = `${t().peak} ${fmtSpeed(peak)}`;
     const sig = [label, Math.round(peakPt[0]), Math.round(peakPt[1])].join("|");
     if (sig !== peakTipSig) {
