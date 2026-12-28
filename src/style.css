@@ -293,3 +293,38 @@ input:-webkit-autofill{-webkit-box-shadow:0 0 0 60px var(--card) inset;-webkit-t
   .stat .lbl{display:none}
   .speed-value{font-size:40px}
 }
+
+/* ===== Black gradient band: charcoal sky fading into milky page ===== */
+.band{position:relative;margin:0 0 -6px;padding-bottom:34px;
+  background:linear-gradient(180deg,#121110 0%,#1a1815 30%,#26221d 52%,
+    rgba(38,34,29,.62) 70%,rgba(70,58,44,.28) 86%,rgba(255,248,240,0) 100%)}
+[data-theme=dark] .band{background:linear-gradient(180deg,#0c0b0a 0%,#141210 34%,
+    #1d1b19 62%,rgba(29,27,25,0) 100%)}
+.band .topbar{padding-top:20px}
+.band .brand-name{color:#fff3e4}
+.band .brand-tag{color:rgba(255,243,228,.55)}
+.band .brand-mark{background:var(--orange);color:#1d1b19}
+.band .glass-btn{background:rgba(255,243,228,.07);border-color:rgba(255,243,228,.22);
+  color:rgba(255,243,228,.85)}
+.band .glass-btn:hover{color:#ffb26b;border-color:rgba(249,115,22,.7);
+  background:rgba(249,115,22,.14)}
+/* speed section: no card, it lives in the gradient */
+.band .speed-hero{max-width:880px;margin:6px auto 0;padding:0 28px;
+  background:none;border:0;border-radius:0;box-shadow:none;color:#fff3e4}
+.band .hero-head{padding:18px 0 2px}
+.band .hero-arrow{color:#ff8a2a;box-shadow:inset 0 0 0 1.5px rgba(249,115,22,.65);
+  background:rgba(249,115,22,.1)}
+.band .speed-value{color:#fff8f0}
+.band .speed-unit{color:#ff8a2a}
+.band .speed-sub{color:rgba(255,243,228,.62)}
+.band .stat b{color:#fff8f0}
+.band .stat .lbl{color:rgba(255,243,228,.5)}
+.band .stat .dot{color:#ff8a2a;border-color:rgba(255,243,228,.25);
+  background:rgba(255,243,228,.05)!important}
+.band .chart-wrap{height:190px;margin:2px 0 0}
+.band .peak-tip{background:#fff3e4;color:#232323}
+.content .toolbar{margin-top:2px}
+@media(max-width:760px){
+  .band .speed-hero{padding:0 16px}
+  .band .chart-wrap{height:150px}
+}

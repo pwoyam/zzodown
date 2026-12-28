@@ -9,6 +9,8 @@
 <body>
 <div class="window">
   <div class="bg-waves" aria-hidden="true"><i></i><i></i><i></i></div>
+  <!-- Black gradient band: brand row + speed section melt into the page -->
+  <div class="band">
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
@@ -23,8 +25,7 @@
     </div>
   </header>
 
-  <main class="content">
-    <!-- Speed hero: readout + stats on top, chart gets its own full area -->
+    <!-- Speed hero inside the black band: readout + stats, chart below -->
     <section class="speed-hero" id="speedHero">
       <div class="hero-head">
         <div class="hero-main">
@@ -52,6 +53,9 @@
         <div class="peak-tip hidden" id="peakTip"></div>
       </div>
     </section>
+  </div><!-- /band -->
+
+  <main class="content">
     <!-- Download button: drop a link on it, or click to grab the copied link -->
     <header class="toolbar">
       <div class="drop-btn" id="dropBtn" role="button" tabindex="0" aria-label="Download">

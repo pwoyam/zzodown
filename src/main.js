@@ -711,9 +711,9 @@ function drawWave() {
   });
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, "rgba(249,115,22,.30)");
-  grad.addColorStop(0.65, "rgba(249,115,22,.13)");
-  grad.addColorStop(1, "rgba(249,115,22,.02)");
+  grad.addColorStop(0, "rgba(249,115,22,.42)");
+  grad.addColorStop(0.65, "rgba(249,115,22,.16)");
+  grad.addColorStop(1, "rgba(249,115,22,0)");
   ctx.beginPath();
   ctx.moveTo(pts[0][0], h);
   pts.forEach(([x, y], i) => {
@@ -733,8 +733,11 @@ function drawWave() {
     const [px, py] = pts[i - 1];
     ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
   });
-  ctx.strokeStyle = "#F97316";
-  ctx.lineWidth = 2.4; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.strokeStyle = "#FF8A2A";
+  ctx.lineWidth = 2.4; ctx.lineJoin = "round";
+  ctx.shadowColor = "rgba(249,115,22,.75)"; ctx.shadowBlur = 12;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
 
   /* peak dot + tooltip */
   const tip = $("peakTip");
