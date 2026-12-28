@@ -683,8 +683,8 @@ function paintSpeed() {
 let wavePhase = 0;
 let peakTipSig = "";
 function drawWave() {
-  const cv = $("wave"), hero = $("speedHero");
-  const w = hero.clientWidth, h = hero.clientHeight;
+  const cv = $("wave"), chart = $("chartWrap");
+  const w = chart.clientWidth, h = chart.clientHeight;
   if (!w || !h) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
@@ -698,7 +698,7 @@ function drawWave() {
   const values = Array(HISTORY_MAX - hist.length).fill(0).concat(hist);
   const peak = Math.max(...values);
   const rtl = false;
-  const base = h - 6, span = h * 0.52;
+  const base = h - 8, span = h * 0.8;
   let peakPt = null;
   const pts = values.map((v, i) => {
     const x = (i / (HISTORY_MAX - 1)) * w;

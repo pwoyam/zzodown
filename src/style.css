@@ -264,3 +264,32 @@ input:-webkit-autofill{-webkit-box-shadow:0 0 0 60px var(--card) inset;-webkit-t
   margin-top:11px;color:var(--muted);font-size:12px}
 .manual-btn{color:var(--orange);font-weight:600;font-size:12px;padding:2px 6px;border-radius:8px}
 .manual-btn:hover{background:rgba(249,115,22,.12)}
+
+/* ===== Layout step: speed first & bigger, slim wide download button ===== */
+.speed-hero{height:auto;margin:20px 0 0;animation:rise .6s .07s var(--ease) both}
+.hero-head{display:flex;align-items:center;justify-content:space-between;gap:24px;
+  flex-wrap:wrap;padding:24px 28px 6px}
+.hero-main{padding:0;gap:16px}
+.hero-arrow{width:58px;height:58px}
+.hero-arrow svg{width:28px;height:28px}
+.speed-value{font-size:52px}
+.speed-stats{position:static;transform:none;display:flex;gap:26px}
+.stat .dot{width:30px;height:30px;font-size:13px}
+.chart-wrap{position:relative;height:196px;margin:4px 10px 10px}
+#wave{position:absolute;inset:0;width:100%;height:100%}
+.peak-tip{z-index:2}
+.toolbar{margin-top:16px;animation:rise .6s .14s var(--ease) both}
+.drop-btn{padding:11px 14px 11px 16px;gap:13px;border-radius:16px}
+.drop-ico{width:40px;height:40px;border-radius:12px}
+.drop-ico svg{width:20px;height:20px}
+.drop-text b{font-size:15px}
+.drop-text small,.drop-preview small{font-size:12px}
+.drop-preview b{font-size:14px}
+.drop-hint{margin-top:8px}
+@media(max-width:760px){
+  .hero-head{padding:18px 18px 2px}
+  .chart-wrap{height:150px;margin:2px 6px 8px}
+  .speed-stats{display:flex;gap:16px}
+  .stat .lbl{display:none}
+  .speed-value{font-size:40px}
+}

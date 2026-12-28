@@ -24,6 +24,34 @@
   </header>
 
   <main class="content">
+    <!-- Speed hero: readout + stats on top, chart gets its own full area -->
+    <section class="speed-hero" id="speedHero">
+      <div class="hero-head">
+        <div class="hero-main">
+          <div class="hero-arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
+              <path d="M4.5 19.5h15"/>
+            </svg>
+          </div>
+          <div class="speed-readout">
+            <div class="speed-value">
+              <span id="speedNum">0</span><span class="speed-unit" id="speedUnit">B/s</span>
+            </div>
+            <div class="speed-sub">
+              <span class="status-dot" id="statusDot"></span>
+              <span id="speedSub"></span>
+            </div>
+          </div>
+        </div>
+        <div class="speed-stats" id="speedStats"></div>
+      </div>
+      <div class="chart-wrap" id="chartWrap">
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <div class="peak-tip hidden" id="peakTip"></div>
+      </div>
+    </section>
     <!-- Download button: drop a link on it, or click to grab the copied link -->
     <header class="toolbar">
       <div class="drop-btn" id="dropBtn" role="button" tabindex="0" aria-label="Download">
@@ -45,7 +73,6 @@
       </div>
       <div class="drop-hint"><span id="dropHint"></span><button id="manualBtn" class="manual-btn"></button></div>
     </header>
-
     <!-- Advanced: rename + checksum (hidden by default) -->
     <section id="advPanel" class="adv-panel hidden">
       <label class="adv-field">
@@ -60,30 +87,7 @@
       <p class="adv-hint" id="advHint"></p>
     </section>
 
-    <!-- Speed hero -->
-    <section class="speed-hero" id="speedHero">
-      <canvas id="wave" aria-hidden="true"></canvas>
-      <div class="peak-tip hidden" id="peakTip"></div>
-      <div class="hero-main">
-        <div class="hero-arrow" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
-               stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
-            <path d="M4.5 19.5h15"/>
-          </svg>
-        </div>
-        <div class="speed-readout">
-          <div class="speed-value">
-            <span id="speedNum">0</span><span class="speed-unit" id="speedUnit">B/s</span>
-          </div>
-          <div class="speed-sub">
-            <span class="status-dot" id="statusDot"></span>
-            <span id="speedSub"></span>
-          </div>
-        </div>
-      </div>
-      <div class="speed-stats" id="speedStats"></div>
-    </section>
+
 
     <div class="section-head">
       <nav class="filter-tabs" id="filterTabs" role="tablist"></nav>
