@@ -893,7 +893,10 @@ async function saveSettings(next) {
 }
 
 function applyTheme() {
-  applyTheme();
+  const dark = settings.theme === "dark" ||
+    (settings.theme === "auto" &&
+     matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 function openSheet() {
   const L = t(), s = settings;
