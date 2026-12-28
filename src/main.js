@@ -1,0 +1,1126 @@
+"use strict";
+/* zzodown frontend — light blue / white Apple-glass.
+   Smart Paste, drop anywhere, clipboard link offer.
+
+   API contract (existing + planned, all new calls fail gracefully):
+     add_download {url, connections?, filename?, checksum?}
+       -> legacy fallback add_download {urls:[...]} -> {added, errors}
+     list_downloads, pause_download {id}, resume_download {id},
+     cancel_download {id}, remove_download {id, deleteFiles},
+     extract_urls {text}, get_settings, set_settings {settings},
+     pause_all / resume_all (fallback: loop per-download),
+     open_file {id} (fallback: opener open_path),
+     reveal_download {id} (fallback: opener reveal_item_in_dir).
+   Settings: download_dir|folder, connections, auto_sort,
+     clipboard_watch, max_concurrent, speed_limit_bps (+ theme, lang).
+   Download fields accept both spellings: speed|speed_bps, eta|eta_secs,
+     filename|name, finished_path|path; statuses queued, downloading,
+     paused, completed, failed|error, cancelled, checksum_failed.
+   Progress event "download-updated" may carry the full record or a
+   compact {id,status,downloaded,total,speed_bps,eta_secs,segments?}.
+
+   Low-RAM rules: progress events are merged locally and coalesced to
+   at most ~4 DOM renders/sec; rows are keyed and updated in place;
+   no per-row timers; the canvas rAF loop runs only while downloads
+   are active (or the speed readout is settling) and the document is
+   visible; speed history is capped at 60 points. */
+
+const invoke = window.__TAURI__?.core?.invoke
+  ?? (async () => { throw new Error("backend unavailable"); });
+const listen = window.__TAURI__?.event?.listen ?? (async () => () => {});
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const SAMPLE_LINK = "https://speed.cloudflare.com/__down?bytes=104857600";
+const HISTORY_MAX = 60;
+const RENDER_MS = 250; // coalesce progress -> max ~4 DOM updates/sec
+
+const I18N = {
+  en: {
+    placeholder: "Paste anything — a link, a message, a whole chat…",
+    add: "Download", downloads: "Downloads",
+    all: "All", downloading: "Downloading", completed: "Completed",
+    paused: "Paused", queued: "Queued", cancelled: "Cancelled",
+    failed: "Failed", checksumFailed: "Checksum failed", done: "Done",
+    emptyTitle: "Nothing here yet",
+    emptySub: "Paste a link above, drop it anywhere,\nor copy one and zzodown will offer to grab it.",
+    tryLink: "Try a link",
+    pause: "Pause", resume: "Resume", retry: "Retry", remove: "Remove",
+    openFile: "Open file", reveal: "Show in folder", copyLink: "Copy link",
+    copied: "Link copied", duplicate: "Already in your list",
+    pauseAll: "Pause all", resumeAll: "Resume all",
+    sort: "Sort", sortNewest: "Newest", sortName: "Name",
+    sortSize: "Size", sortProgress: "Progress",
+    advanced: "Advanced", advName: "File name (optional)",
+    advChecksum: "Checksum (optional)",
+    advHint: "Applied when you add a single link. Checksum format: sha256:…",
+    advUnsupported: "Rename/checksum need the updated engine — added without them",
+    left: "left", of: "of", peak: "Peak",
+    activeNow: n => n === 1 ? "1 download in progress" : `${n} downloads in progress`,
+    queuedNow: n => n === 1 ? "1 queued" : `${n} queued`,
+    idle: "Ready when you are",
+    statActive: "Active", statDone: "Completed", statTotal: "Downloaded",
+    clipFound: "Link copied — download it?",
+    drop: "Drop to download",
+    added: n => n === 1 ? "1 download started" : `${n} downloads started`,
+    noLink: "No link found in that text",
+    settings: "Settings",
+    setDir: "Download folder", setDirSub: "Where finished files are saved",
+    browse: "Browse…",
+    setConn: "Connections per file",
+    setConnSub: "Parallel segments, 1–32. 8 is a good default",
+    setConcurrent: "Max concurrent downloads",
+    setConcurrentSub: "Extra downloads wait in the queue",
+    setSpeedLimit: "Speed limit",
+    setSpeedLimitSub: "Total cap across all downloads. 0 = unlimited",
+    mbps: "MB/s",
+    setSort: "Auto-sort by type",
+    setSortSub: "Save finished files into subfolders by file type",
+    setClip: "Clipboard watch",
+    setClipSub: "Offer one-click download when you copy a link",
+    save: "Save", actions: "Actions",
+  },
+  fa: {
+    placeholder: "هر چیزی بچسبان — لینک، پیام، حتی کل چت…",
+    add: "دانلود", downloads: "دانلودها",
+    all: "همه", downloading: "در حال دانلود", completed: "تمام‌شده",
+    paused: "متوقف", queued: "در صف", cancelled: "لغو شده",
+    failed: "ناموفق", checksumFailed: "چک‌سام رد شد", done: "تمام شد",
+    emptyTitle: "هنوز چیزی اینجا نیست",
+    emptySub: "بالا لینک بچسبان، هر جا رهایش کن،\nیا لینکی کپی کن تا zzodown پیشنهاد دانلود بدهد.",
+    tryLink: "یک لینک امتحان کن",
+    pause: "توقف", resume: "ادامه", retry: "تلاش دوباره", remove: "حذف",
+    openFile: "باز کردن فایل", reveal: "نمایش در پوشه", copyLink: "کپی لینک",
+    copied: "لینک کپی شد", duplicate: "از قبل در فهرست هست",
+    pauseAll: "توقف همه", resumeAll: "ادامه همه",
+    sort: "مرتب‌سازی", sortNewest: "جدیدترین", sortName: "نام",
+    sortSize: "حجم", sortProgress: "پیشرفت",
+    advanced: "پیشرفته", advName: "نام فایل (اختیاری)",
+    advChecksum: "چک‌سام (اختیاری)",
+    advHint: "وقتی یک لینک اضافه می‌کنی اعمال می‌شود. قالب چک‌سام: sha256:…",
+    advUnsupported: "تغییر نام/چک‌سام به موتور جدید نیاز دارد — بدون آن‌ها اضافه شد",
+    left: "مانده", of: "از", peak: "اوج",
+    activeNow: n => n === 1 ? "۱ دانلود در حال انجام" : `${n} دانلود در حال انجام`,
+    queuedNow: n => n === 1 ? "۱ مورد در صف" : `${n} مورد در صف`,
+    idle: "آماده‌ام، لینک را بده",
+    statActive: "فعال", statDone: "تمام‌شده", statTotal: "دانلود شده",
+    clipFound: "لینک کپی شد — دانلودش کنم؟",
+    drop: "رها کن تا دانلود شود",
+    added: n => n === 1 ? "۱ دانلود شروع شد" : `${n} دانلود شروع شد`,
+    noLink: "لینکی در آن متن پیدا نشد",
+    settings: "تنظیمات",
+    setDir: "پوشه دانلود", setDirSub: "فایل‌های تمام‌شده کجا ذخیره شوند",
+    browse: "انتخاب…",
+    setConn: "کانکشن برای هر فایل",
+    setConnSub: "بخش‌های موازی، ۱ تا ۳۲. ۸ انتخاب خوبی است",
+    setConcurrent: "حداکثر دانلود هم‌زمان",
+    setConcurrentSub: "دانلودهای اضافه در صف می‌مانند",
+    setSpeedLimit: "محدودیت سرعت",
+    setSpeedLimitSub: "سقف مجموع همه دانلودها. ۰ یعنی نامحدود",
+    mbps: "MB/s",
+    setSort: "مرتب‌سازی خودکار",
+    setSortSub: "فایل‌های تمام‌شده بر اساس نوع فایل در زیرپوشه ذخیره شوند",
+    setClip: "مراقب کلیپ‌بورد",
+    setClipSub: "وقتی لینکی کپی می‌کنی، دانلود یک‌کلیکی پیشنهاد بده",
+    save: "ذخیره", actions: "کارها",
+  },
+};
+
+/* SF-symbol-like outline icons (stroke, round caps) */
+const svg = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const ICON = {
+  all: svg('<path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
+  downloading: svg('<path d="M12 15V4m0 11 4-4m-4 4-4-4"/><path d="M5 20h14"/>'),
+  completed: svg('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/>'),
+  paused: svg('<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6" stroke-width="2.2"/>'),
+  gear: svg('<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>'),
+  moon: svg('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>'),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/>'),
+  pause: svg('<path d="M9 5v14M15 5v14" stroke-width="2.4"/>'),
+  play: svg('<path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none"/>'),
+  x: svg('<path d="m6 6 12 12M18 6 6 18"/>'),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8A2 2 0 0 1 21 9.5V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>'),
+  open: svg('<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5.5"/>'),
+  copy: svg('<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+  trash: svg('<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 7"/>'),
+  sliders: svg('<path d="M5 7h9M18 7h1M5 12h3M12 12h7M5 17h11M20 17h-1"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="12" r="2.2"/><circle cx="18" cy="17" r="2.2"/>'),
+  sort: svg('<path d="M7 5v13m0 0-3.5-3.5M7 18l3.5-3.5M17 19V6m0 0 3.5 3.5M17 6l-3.5 3.5"/>'),
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="5" cy="6" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="18" r="1.2" fill="currentColor"/>'),
+  grid: svg('<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>'),
+  dots: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>'),
+  retry: svg('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/>'),
+};
+
+/* extension pill colours (decorative only, by extension hash) */
+const EXT_COLORS = ["#0A84FF", "#BF5AF2", "#FF375F", "#FF9F0A",
+                    "#30D158", "#64D2FF", "#5E5CE6", "#98989F"];
+
+let settings = { lang: "en", theme: "auto", clipboard_watch: false,
+                 connections: 8, auto_sort: false, download_dir: "",
+                 max_concurrent: 3, speed_limit_bps: 0 };
+let downloads = [];
+let byId = new Map();
+let indexById = new Map();
+let filter = "all";            // all | downloading | completed | paused
+let sortKey = "newest";        // newest | name | size | progress
+let viewMode = "list";         // list | grid
+let lastClipboard = "";
+let totalSpeed = 0;
+const rows = new Map();        // id -> keyed row element + cached fields
+let speedHistory = [];         // sampled once per second, bytes/sec
+let displaySpeed = 0;          // eased value shown in the hero
+let legacyAdd = false;         // backend only speaks add_download {urls}
+
+try {
+  sortKey = localStorage.getItem("zzodown-sort") || sortKey;
+  viewMode = localStorage.getItem("zzodown-view") || viewMode;
+} catch (_) { /* storage unavailable: defaults are fine */ }
+const store = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+
+const $ = id => document.getElementById(id);
+const t = () => I18N[settings.lang] || I18N.en;
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------- normalisation (existing + planned field spellings) ---------- */
+function normStatus(s) {
+  if (s === "error") return "failed";
+  return ["queued", "downloading", "paused", "completed", "failed",
+          "cancelled", "checksum_failed"].includes(s) ? s : "queued";
+}
+function normDownload(d, prev) {
+  const p = prev || {};
+  const url = d.url ?? p.url ?? "";
+  const total = d.total ?? p.total ?? 0;
+  const downloaded = d.downloaded ?? p.downloaded ?? 0;
+  const status = normStatus(d.status ?? p.status);
+  let percent = d.percent ?? p.percent;
+  if (percent == null || status === "completed")
+    percent = total > 0 ? (downloaded / total) * 100
+            : status === "completed" ? 100 : 0;
+  return {
+    id: String(d.id ?? p.id),
+    url,
+    filename: d.filename ?? d.name ?? p.filename
+      ?? (url.split(/[/?#]/).filter(Boolean).pop() || "download"),
+    dest_dir: d.dest_dir ?? p.dest_dir ?? "",
+    total, downloaded, percent, status,
+    error: d.error ?? p.error ?? "",
+    connections: d.connections ?? p.connections ?? settings.connections,
+    speed: d.speed_bps ?? d.speed ?? p.speed ?? 0,
+    eta: d.eta_secs ?? d.eta ?? p.eta ?? null,
+    created: d.created ?? p.created ?? 0,
+    finished_path: d.finished_path ?? d.path ?? d.file_path
+      ?? p.finished_path ?? "",
+    segments: Array.isArray(d.segments) ? d.segments : p.segments,
+  };
+}
+function setDownloads(list) {
+  downloads = (Array.isArray(list) ? list : list?.downloads ?? [])
+    .map(d => normDownload(d, byId.get(String(d.id))));
+  byId = new Map(downloads.map(d => [d.id, d]));
+  indexById = new Map(downloads.map((d, i) => [d.id, i]));
+  recomputeSpeed();
+}
+function recomputeSpeed() {
+  totalSpeed = downloads.reduce(
+    (a, d) => a + (d.status === "downloading" ? d.speed || 0 : 0), 0);
+}
+const activeCount = () =>
+  downloads.filter(d => d.status === "downloading").length;
+
+/* ---------- formatting ---------- */
+function splitBytes(n) {
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  if (!n || n < 1) return ["0", "B"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  const v = n / 1024 ** i;
+  return [v >= 100 ? v.toFixed(0) : v.toFixed(1), u[i]];
+}
+const fmtBytes = n => splitBytes(n).join(" ");
+const fmtSpeed = n => { const [v, u] = splitBytes(n); return `${v} ${u}/s`; };
+function fmtEta(s) {
+  if (s == null || !isFinite(s) || s < 0) return "";
+  s = Math.round(s);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
+}
+const extOf = name => (name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || "file");
+function extColor(ext) {
+  let h = 0;
+  for (const c of ext.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return EXT_COLORS[h % EXT_COLORS.length];
+}
+
+/* ---------- adding downloads ---------- */
+const isArgError = e =>
+  /missing required|invalid args|unknown command|command .* not found/i
+    .test(String(e));
+
+async function addOne(url, opts) {
+  /* Planned signature first; fall back to the legacy batch shape only
+     when the backend clearly does not speak it. */
+  if (!legacyAdd) {
+    try {
+      const args = { url, connections: settings.connections };
+      if (opts.filename) args.filename = opts.filename;
+      if (opts.checksum) args.checksum = opts.checksum;
+      const res = await invoke("add_download", args);
+      if (Array.isArray(res?.errors) && res.errors.length)
+        throw new Error(res.errors[0].error || "add failed");
+      return true;
+    } catch (e) {
+      if (!isArgError(e)) throw e;
+      legacyAdd = true;
+    }
+  }
+  const res = await invoke("add_download", { urls: [url] });
+  if (res?.errors?.length) throw new Error(res.errors[0].error || "add failed");
+  if (opts.filename || opts.checksum) toast(t().advUnsupported);
+  return true;
+}
+
+async function addFromText(text, opts = {}) {
+  let urls = [];
+  try {
+    const found = await invoke("extract_urls", { text: text || "" });
+    urls = (found || []).map(u => typeof u === "string" ? u : u?.url)
+      .filter(Boolean);
+  } catch (_) { /* fall through to noLink */ }
+  if (!urls.length) { toast(t().noLink); return; }
+
+  /* de-dupe within the paste and against the current list */
+  const existing = new Set(downloads
+    .filter(d => !["failed", "cancelled"].includes(d.status))
+    .map(d => d.url.trim()));
+  const seen = new Set();
+  let duplicates = 0;
+  urls = urls.filter(u => {
+    const k = u.trim();
+    if (seen.has(k) || existing.has(k)) { duplicates++; return false; }
+    seen.add(k); return true;
+  });
+  if (!urls.length) { toast(t().duplicate); return; }
+
+  const single = urls.length === 1;
+  let added = 0, firstError = "";
+  for (const url of urls) {
+    try {
+      await addOne(url, single ? opts : {});
+      added++;
+    } catch (e) {
+      if (/duplicate|already/i.test(String(e))) duplicates++;
+      else if (!firstError) firstError = String(e);
+    }
+  }
+  if (added && duplicates) toast(`${t().added(added)} · ${t().duplicate}`);
+  else if (added) toast(t().added(added));
+  else if (duplicates) toast(t().duplicate);
+  else if (firstError) toast(firstError);
+  refresh();
+}
+
+/* ---------- per-download actions (defensive) ---------- */
+async function act(fn) {
+  try { await fn(); } catch (e) { toast(String(e)); }
+  refresh();
+}
+const pauseOne = d => act(() => invoke("pause_download", { id: d.id }));
+const resumeOne = d => act(() => invoke("resume_download", { id: d.id }));
+async function removeOne(d) {
+  await act(async () => {
+    try { await invoke("remove_download", { id: d.id, deleteFiles: false }); }
+    catch (e) {
+      if (!isArgError(e)) throw e;
+      await invoke("remove_download", { id: d.id });
+    }
+  });
+}
+async function openOne(d) {
+  await act(async () => {
+    try { await invoke("open_file", { id: d.id }); }
+    catch (_) {
+      if (!d.finished_path) throw new Error(t().failed);
+      await invoke("plugin:opener|open_path", { path: d.finished_path });
+    }
+  });
+}
+async function revealOne(d) {
+  await act(async () => {
+    try { await invoke("reveal_download", { id: d.id }); }
+    catch (_) {
+      if (!d.finished_path) throw new Error(t().failed);
+      await invoke("plugin:opener|reveal_item_in_dir",
+        { path: d.finished_path });
+    }
+  });
+}
+async function copyLink(d) {
+  try { await navigator.clipboard.writeText(d.url); }
+  catch (_) {
+    try { await invoke("plugin:clipboard-manager|write_text", { text: d.url }); }
+    catch (e) { toast(String(e)); return; }
+  }
+  toast(t().copied);
+}
+async function pauseAll() {
+  try { await invoke("pause_all"); }
+  catch (_) {
+    await Promise.allSettled(downloads
+      .filter(d => ["downloading", "queued"].includes(d.status))
+      .map(d => invoke("pause_download", { id: d.id })));
+  }
+  refresh();
+}
+async function resumeAll() {
+  try { await invoke("resume_all"); }
+  catch (_) {
+    await Promise.allSettled(downloads
+      .filter(d => d.status === "paused")
+      .map(d => invoke("resume_download", { id: d.id })));
+  }
+  refresh();
+}
+
+/* ---------- dropdown menu (sort + row actions) ---------- */
+let menuAnchor = null;
+function closeMenu() {
+  $("menu").classList.add("hidden");
+  menuAnchor = null;
+}
+function openMenu(anchor, items) {
+  const menu = $("menu");
+  if (menuAnchor === anchor && !menu.classList.contains("hidden")) {
+    closeMenu(); return;
+  }
+  menuAnchor = anchor;
+  menu.innerHTML = items.map((it, i) =>
+    `<button role="menuitem" data-i="${i}" class="${it.danger ? "danger" : ""}">
+       ${it.icon || ""}<span>${esc(it.label)}</span>
+       ${it.check ? '<span class="check">✓</span>' : ""}
+     </button>`).join("");
+  menu.querySelectorAll("button").forEach(b => b.onclick = () => {
+    closeMenu();
+    items[+b.dataset.i].fn();
+  });
+  menu.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  const rtl = document.documentElement.dir === "rtl";
+  let x = rtl ? r.left : r.right - mw;
+  x = Math.max(8, Math.min(x, innerWidth - mw - 8));
+  let y = r.bottom + 6;
+  if (y + mh > innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  menu.style.left = x + "px";
+  menu.style.top = y + "px";
+}
+document.addEventListener("click", e => {
+  if (!$("menu").contains(e.target)) closeMenu();
+});
+
+/* ---------- sidebar ---------- */
+function counts() {
+  const c = { all: downloads.length, downloading: 0, completed: 0, paused: 0 };
+  downloads.forEach(d => { if (c[d.status] != null) c[d.status]++; });
+  return c;
+}
+let sidebarSig = "";
+function renderSidebar() {
+  const c = counts(), L = t();
+  const sig = [settings.lang, filter, c.all, c.downloading,
+               c.completed, c.paused].join("|");
+  if (sig === sidebarSig) return;
+  sidebarSig = sig;
+  const item = (key, label) =>
+    `<button class="side-item ${filter === key ? "sel" : ""}" data-filter="${key}">
+       ${ICON[key]}<span class="lbl">${label}</span><span class="n">${c[key]}</span>
+     </button>`;
+  $("sideNav").innerHTML =
+    `<div class="side-label">${L.downloads}</div>` +
+    item("all", L.all) + item("downloading", L.downloading) +
+    item("completed", L.completed) + item("paused", L.paused);
+  document.querySelectorAll(".side-item").forEach(b =>
+    b.onclick = () => { filter = b.dataset.filter; renderAll(); });
+  $("settingsBtn").innerHTML = `${ICON.gear}<span class="lbl">${L.settings}</span>`;
+  $("pageTitle").textContent = L[filter];
+}
+
+/* ---------- download rows (incremental, keyed) ---------- */
+function visible() {
+  let items = filter === "all" ? [...downloads]
+    : downloads.filter(d => d.status === filter);
+  const by = {
+    newest: (a, b) => (b.created || 0) - (a.created || 0),
+    name: (a, b) => a.filename.localeCompare(b.filename),
+    size: (a, b) => (b.total || 0) - (a.total || 0),
+    progress: (a, b) => (b.percent || 0) - (a.percent || 0),
+  }[sortKey];
+  if (by) items.sort(by);
+  return items;
+}
+
+function buildRow(d) {
+  const el = document.createElement("div");
+  el.className = "row";
+  el.dataset.id = d.id;
+  el.innerHTML = `
+    <div class="file-icon"><span class="ext"></span></div>
+    <div class="row-body">
+      <div class="row-top">
+        <span class="row-name"></span><span class="chip"></span>
+      </div>
+      <div class="row-meta"></div>
+      <div class="segments"></div>
+    </div>
+    <div class="row-side">
+      <div class="row-pct"></div>
+      <div class="row-speed"></div>
+    </div>
+    <div class="row-actions">
+      <button class="icon-btn primary-btn-act"></button>
+      <button class="icon-btn menu-btn"></button>
+    </div>`;
+  const r = { el, id: d.id, segCount: 0, segFills: [], last: {},
+    ext: el.querySelector(".ext"), name: el.querySelector(".row-name"),
+    chip: el.querySelector(".chip"), meta: el.querySelector(".row-meta"),
+    segs: el.querySelector(".segments"), pct: el.querySelector(".row-pct"),
+    speed: el.querySelector(".row-speed"),
+    primary: el.querySelector(".primary-btn-act"),
+    menuBtn: el.querySelector(".menu-btn") };
+  r.primary.onclick = () => {
+    const cur = byId.get(r.id); if (!cur) return;
+    if (cur.status === "downloading") pauseOne(cur);
+    else if (cur.status === "completed") openOne(cur);
+    else resumeOne(cur);
+  };
+  r.menuBtn.onclick = e => {
+    e.stopPropagation();
+    const cur = byId.get(r.id); if (!cur) return;
+    openRowMenu(r.menuBtn, cur);
+  };
+  rows.set(d.id, r);
+  return r;
+}
+
+function openRowMenu(anchor, d) {
+  const L = t();
+  const items = [];
+  if (d.status === "downloading")
+    items.push({ icon: ICON.pause, label: L.pause, fn: () => pauseOne(d) });
+  if (["paused", "queued"].includes(d.status))
+    items.push({ icon: ICON.play, label: L.resume, fn: () => resumeOne(d) });
+  if (["failed", "cancelled", "checksum_failed"].includes(d.status))
+    items.push({ icon: ICON.retry, label: L.retry, fn: () => resumeOne(d) });
+  if (d.status === "completed" || d.finished_path) {
+    items.push({ icon: ICON.open, label: L.openFile, fn: () => openOne(d) });
+    items.push({ icon: ICON.folder, label: L.reveal, fn: () => revealOne(d) });
+  }
+  items.push({ icon: ICON.copy, label: L.copyLink, fn: () => copyLink(d) });
+  items.push({ icon: ICON.trash, label: L.remove, danger: true,
+               fn: () => removeOne(d) });
+  openMenu(anchor, items);
+}
+
+const setText = (r, key, el, value) => {
+  if (r.last[key] !== value) { r.last[key] = value; el.textContent = value; }
+};
+const setHtml = (r, key, el, value) => {
+  if (r.last[key] !== value) { r.last[key] = value; el.innerHTML = value; }
+};
+
+function segmentFractions(d) {
+  if (Array.isArray(d.segments) && d.segments.length) {
+    return d.segments.slice(0, 16).map(s => {
+      if (typeof s === "number") return Math.max(0, Math.min(1, s));
+      const tot = s.total ?? s.size ?? 0;
+      const got = s.downloaded ?? s.done ?? 0;
+      return tot > 0 ? Math.max(0, Math.min(1, got / tot)) : 0;
+    });
+  }
+  /* No per-segment data: stagger the overall progress across the
+     connection segments, like parallel chunks filling. */
+  const segN = Math.max(1, Math.min(16, d.connections || 8));
+  const p = Math.min(100, d.percent || 0) / 100;
+  return Array.from({ length: segN }, (_, i) =>
+    Math.max(0, Math.min(1, p * 1.12 - (i / segN) * 0.12)));
+}
+
+function updateRow(d) {
+  const L = t();
+  const r = rows.get(d.id) || buildRow(d);
+  const pct = d.status === "completed" ? 100 : Math.min(100, d.percent || 0);
+
+  const stateCls = "row" +
+    (d.status === "completed" ? " done" : "") +
+    (d.status === "paused" || d.status === "cancelled" ? " paused-state" : "") +
+    (d.status === "queued" ? " queued-state" : "") +
+    (d.status === "failed" ? " error-state" : "") +
+    (d.status === "checksum_failed" ? " checksum-state" : "");
+  if (r.last.cls !== stateCls) { r.last.cls = stateCls; r.el.className = stateCls; }
+
+  const ext = extOf(d.filename);
+  setText(r, "ext", r.ext, ext);
+  const color = extColor(ext);
+  if (r.last.color !== color) { r.last.color = color; r.ext.style.background = color; }
+  setText(r, "name", r.name, d.filename);
+  if (r.last.url !== d.url) { r.last.url = d.url; r.name.title = d.url; }
+
+  const chipLabel = { downloading: L.downloading, paused: L.paused,
+    queued: L.queued, completed: L.done, failed: L.failed,
+    cancelled: L.cancelled, checksum_failed: L.checksumFailed }[d.status];
+  setText(r, "chip", r.chip, chipLabel);
+  const chipCls = "chip " + d.status;
+  if (r.last.chipCls !== chipCls) { r.last.chipCls = chipCls; r.chip.className = chipCls; }
+
+  const parts = [];
+  if (d.total) parts.push(`${fmtBytes(d.downloaded)} ${L.of} ${fmtBytes(d.total)}`);
+  else if (d.downloaded) parts.push(fmtBytes(d.downloaded));
+  if (d.status === "downloading" && d.eta != null && fmtEta(d.eta))
+    parts.push(`${fmtEta(d.eta)} ${L.left}`);
+  if ((d.status === "failed" || d.status === "checksum_failed") && d.error)
+    parts.push(`<span class="err">${esc(d.error)}</span>`);
+  setHtml(r, "meta", r.meta,
+    parts.map(p => p.startsWith("<") ? p : esc(p)).join(" · "));
+
+  const fracs = segmentFractions(d);
+  if (r.segCount !== fracs.length) {
+    r.segCount = fracs.length;
+    r.segs.innerHTML = fracs.map(() => `<div class="seg"><i></i></div>`).join("");
+    r.segFills = [...r.segs.children];
+    r.last.widths = null;
+  }
+  const widths = fracs.map(f => (f * 100).toFixed(1)).join(",");
+  if (r.last.widths !== widths) {
+    r.last.widths = widths;
+    fracs.forEach((f, i) => {
+      r.segFills[i].firstChild.style.width = (f * 100).toFixed(1) + "%";
+    });
+  }
+  fracs.forEach((f, i) => r.segFills[i].classList.toggle("active",
+    d.status === "downloading" && f > 0 && f < 1));
+
+  setText(r, "pct", r.pct,
+    d.status === "completed" ? "100%"
+    : d.total ? Math.floor(pct) + "%" : "—");
+  setText(r, "speed", r.speed,
+    d.status === "downloading" ? fmtSpeed(d.speed) : "");
+
+  const primary = d.status === "downloading"
+      ? [ICON.pause, L.pause, ""]
+    : d.status === "completed"
+      ? [ICON.open, L.openFile, ""]
+      : [ICON.play, d.status === "paused" || d.status === "queued"
+          ? L.resume : L.retry, "primary"];
+  const primaryKey = primary[1] + primary[2] + settings.lang;
+  if (r.last.primary !== primaryKey) {
+    r.last.primary = primaryKey;
+    r.primary.innerHTML = primary[0];
+    r.primary.title = primary[1];
+    r.primary.className = "icon-btn primary-btn-act " + primary[2];
+    r.menuBtn.innerHTML = ICON.dots;
+    r.menuBtn.title = L.actions;
+  }
+  return r.el;
+}
+
+function renderList() {
+  const items = visible();
+  const list = $("list");
+  list.classList.toggle("grid", viewMode === "grid");
+  const seen = new Set();
+  items.forEach((d, i) => {
+    seen.add(d.id);
+    const el = updateRow(d);
+    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+  });
+  [...list.children].forEach(el => {
+    if (!seen.has(el.dataset.id)) el.remove();
+  });
+  [...rows.keys()].forEach(id => { if (!byId.has(id)) rows.delete(id); });
+  $("empty").classList.toggle("hidden", items.length > 0);
+}
+
+/* ---------- speed hero + wave canvas ---------- */
+let heroSig = "";
+function renderHero() {
+  const L = t();
+  const active = activeCount();
+  const queued = downloads.filter(d => d.status === "queued").length;
+  const done = downloads.filter(d => d.status === "completed").length;
+  const totalBytes = downloads.reduce((a, d) => a + (d.downloaded || 0), 0);
+  const sig = [settings.lang, active, queued, done,
+               fmtBytes(totalBytes)].join("|");
+  if (sig !== heroSig) {
+    heroSig = sig;
+    $("speedSub").textContent = active ? L.activeNow(active)
+      : queued ? L.queuedNow(queued) : L.idle;
+    $("statusDot").classList.toggle("live", active > 0);
+    $("speedStats").innerHTML = `
+      <div class="stat"><span class="dot active"></span>
+        <span class="lbl">${L.statActive}</span><b>${active}</b></div>
+      <div class="stat"><span class="dot done"></span>
+        <span class="lbl">${L.statDone}</span><b>${done}</b></div>
+      <div class="stat"><span class="dot total"></span>
+        <span class="lbl">${L.statTotal}</span><b>${fmtBytes(totalBytes)}</b></div>`;
+    $("pauseAllBtn").disabled = active + queued === 0;
+    $("resumeAllBtn").disabled =
+      !downloads.some(d => d.status === "paused");
+  }
+  if (reducedMotion) { displaySpeed = totalSpeed; paintSpeed(); drawWave(); }
+  else ensureLoop();
+}
+
+function paintSpeed() {
+  const [v, u] = splitBytes(Math.round(displaySpeed));
+  if ($("speedNum").textContent !== v) $("speedNum").textContent = v;
+  const unit = u + "/s";
+  if ($("speedUnit").textContent !== unit) $("speedUnit").textContent = unit;
+}
+
+let wavePhase = 0;
+let peakTipSig = "";
+function drawWave() {
+  const cv = $("wave"), hero = $("speedHero");
+  const w = hero.clientWidth, h = hero.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const hist = speedHistory.slice(-HISTORY_MAX);
+  const values = Array(HISTORY_MAX - hist.length).fill(0).concat(hist);
+  const peak = Math.max(...values);
+  const rtl = document.documentElement.dir === "rtl";
+  const base = h - 6, span = h * 0.52;
+  let peakPt = null;
+  const pts = values.map((v, i) => {
+    const x = (i / (HISTORY_MAX - 1)) * w;
+    const flow = reducedMotion ? 0 : Math.sin(wavePhase + i * 0.32) * 2;
+    const idleWave = peak === 0 ? Math.sin(i * 0.32) * 5 + 7 : 0;
+    const y = base - (peak ? (v / peak) * span : 0) - idleWave + flow;
+    const pt = [rtl ? w - x : x, y];
+    if (peak && v === peak) peakPt = pt;
+    return pt;
+  });
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "rgba(10,132,255,.42)");
+  grad.addColorStop(0.65, "rgba(64,156,255,.20)");
+  grad.addColorStop(1, "rgba(100,210,255,.04)");
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], h);
+  pts.forEach(([x, y], i) => {
+    if (!i) { ctx.lineTo(x, y); return; }
+    const [px, py] = pts[i - 1];
+    ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+  });
+  ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+  ctx.lineTo(pts[pts.length - 1][0], h);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => {
+    if (!i) { ctx.moveTo(x, y); return; }
+    const [px, py] = pts[i - 1];
+    ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+  });
+  ctx.strokeStyle = "rgba(10,132,255,.9)";
+  ctx.lineWidth = 2.4; ctx.lineJoin = "round"; ctx.stroke();
+
+  /* peak dot + tooltip */
+  const tip = $("peakTip");
+  if (peakPt && peak > 0) {
+    ctx.beginPath();
+    ctx.arc(peakPt[0], peakPt[1], 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#007AFF"; ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = "#fff"; ctx.stroke();
+    const label = `${t().peak} ${fmtSpeed(peak)}`;
+    const sig = [label, Math.round(peakPt[0]), Math.round(peakPt[1])].join("|");
+    if (sig !== peakTipSig) {
+      peakTipSig = sig;
+      tip.textContent = label;
+      tip.style.left = Math.max(46, Math.min(w - 46, peakPt[0])) + "px";
+      tip.style.top = Math.max(26, peakPt[1]) + "px";
+    }
+    tip.classList.remove("hidden");
+  } else {
+    peakTipSig = "";
+    tip.classList.add("hidden");
+  }
+}
+
+/* rAF runs only while active / settling, and never while hidden. */
+let rafId = null;
+function ensureLoop() {
+  if (rafId != null || document.hidden || reducedMotion) return;
+  if (activeCount() === 0 && Math.abs(totalSpeed - displaySpeed) < 512) {
+    displaySpeed = totalSpeed; paintSpeed(); drawWave();
+    return;
+  }
+  rafId = requestAnimationFrame(frame);
+}
+function frame() {
+  rafId = null;
+  if (document.hidden) return;
+  displaySpeed += (totalSpeed - displaySpeed) * 0.09;
+  if (Math.abs(totalSpeed - displaySpeed) < 512) displaySpeed = totalSpeed;
+  paintSpeed();
+  wavePhase += 0.045;
+  drawWave();
+  ensureLoop();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && rafId != null) {
+    cancelAnimationFrame(rafId); rafId = null;
+  } else ensureLoop();
+});
+
+/* ---------- settings ---------- */
+function mergeSettings(base, ret) {
+  if (!ret || typeof ret !== "object") return base;
+  return { ...base, ...ret,
+    download_dir: ret.download_dir ?? ret.folder ?? base.download_dir,
+    max_concurrent: ret.max_concurrent ?? base.max_concurrent,
+    speed_limit_bps: ret.speed_limit_bps ?? base.speed_limit_bps };
+}
+async function saveSettings(next) {
+  settings = next;
+  try {
+    const ret = await invoke("set_settings", { settings: {
+      ...next, folder: next.download_dir } });
+    settings = mergeSettings(next, ret);
+  } catch (_) { /* keep local values; backend may be older */ }
+  return settings;
+}
+
+function openSheet() {
+  const L = t(), s = settings;
+  $("sheetTitle").textContent = L.settings;
+  const sw = (key, label, sub) => `
+    <div class="set-row switch-row">
+      <label>${label}<small>${sub}</small></label>
+      <span class="switch">
+        <input type="checkbox" id="set-${key}" ${s[key] ? "checked" : ""}><i></i>
+      </span></div>`;
+  const limitMBs = s.speed_limit_bps
+    ? +(s.speed_limit_bps / 1048576).toFixed(2) : 0;
+  $("sheetBody").innerHTML = `
+    <div class="set-group">
+      <div class="set-row"><label>${L.setDir}<small>${L.setDirSub}</small></label>
+        <div class="ctl">
+          <input type="text" id="set-download_dir" value="${esc(s.download_dir)}">
+          <button class="pill-btn" id="browseBtn">${L.browse}</button>
+        </div></div>
+      <div class="set-row"><label>${L.setConn}<small>${L.setConnSub}</small></label>
+        <div class="ctl">
+          <input type="number" id="set-connections" min="1" max="32" value="${s.connections}">
+        </div></div>
+      <div class="set-row">
+        <label>${L.setConcurrent}<small>${L.setConcurrentSub}</small></label>
+        <div class="ctl">
+          <input type="number" id="set-max_concurrent" min="1" max="10"
+                 value="${s.max_concurrent ?? 3}">
+        </div></div>
+      <div class="set-row">
+        <label>${L.setSpeedLimit}<small>${L.setSpeedLimitSub}</small></label>
+        <div class="ctl">
+          <input type="number" id="set-speed_limit" min="0" step="0.1"
+                 value="${limitMBs}">
+          <span class="unit">${L.mbps}</span>
+        </div></div>
+    </div>
+    <div class="set-group">
+      ${sw("auto_sort", L.setSort, L.setSortSub)}
+      ${sw("clipboard_watch", L.setClip, L.setClipSub)}
+    </div>
+    <button class="primary-btn" id="saveSettings">${L.save}</button>`;
+  $("browseBtn").onclick = async () => {
+    const picked = await invoke("plugin:dialog|open", {
+      options: { directory: true, multiple: false },
+    }).catch(() => null);
+    if (typeof picked === "string") $("set-download_dir").value = picked;
+  };
+  $("saveSettings").onclick = async () => {
+    const clamp = (v, lo, hi, dflt) =>
+      Math.max(lo, Math.min(hi, parseInt(v, 10) || dflt));
+    await saveSettings({ ...settings,
+      download_dir: $("set-download_dir").value,
+      connections: clamp($("set-connections").value, 1, 32, 8),
+      max_concurrent: clamp($("set-max_concurrent").value, 1, 10, 3),
+      speed_limit_bps: Math.round(
+        Math.max(0, parseFloat($("set-speed_limit").value) || 0) * 1048576),
+      auto_sort: $("set-auto_sort").checked,
+      clipboard_watch: $("set-clipboard_watch").checked,
+    });
+    closeSheet();
+    toast("✓");
+  };
+  $("sheet").classList.remove("hidden");
+  $("sheetVeil").classList.remove("hidden");
+}
+function closeSheet() {
+  $("sheet").classList.add("hidden");
+  $("sheetVeil").classList.add("hidden");
+}
+$("settingsBtn").onclick = openSheet;
+$("sheetClose").onclick = closeSheet;
+$("sheetVeil").onclick = closeSheet;
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeSheet(); closeMenu(); }
+});
+
+/* ---------- toast ---------- */
+let toastTimer = null;
+function toast(text, withAction) {
+  $("toastText").textContent = text;
+  $("toastYes").textContent = t().add;
+  $("toastYes").classList.toggle("hidden", !withAction);
+  if (!withAction) $("toastYes").onclick = null;
+  const el = $("toast");
+  el.classList.remove("hidden");
+  el.style.animation = "none"; void el.offsetWidth; el.style.animation = "";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"),
+    withAction ? 9000 : 3200);
+}
+$("toastNo").onclick = () => $("toast").classList.add("hidden");
+
+/* ---------- clipboard watch ---------- */
+async function readClipboard() {
+  try { return await invoke("plugin:clipboard-manager|read_text"); }
+  catch (_) {
+    try { return await navigator.clipboard.readText(); } catch (_) { return ""; }
+  }
+}
+async function checkClipboard() {
+  if (!settings.clipboard_watch || document.hidden) return;
+  const text = await readClipboard();
+  if (text && text !== lastClipboard) {
+    lastClipboard = text;
+    const urls = await invoke("extract_urls", { text }).catch(() => []);
+    const first = typeof urls?.[0] === "string" ? urls[0] : urls?.[0]?.url;
+    if (first && !downloads.some(d => d.url === first)) {
+      toast(`${t().clipFound} ${first.slice(0, 44)}…`, true);
+      $("toastYes").onclick = () => {
+        $("toast").classList.add("hidden");
+        addFromText(text);
+      };
+    }
+  }
+}
+
+/* ---------- chrome (static labels) ---------- */
+function renderChrome() {
+  const L = t();
+  document.documentElement.lang = settings.lang;
+  document.documentElement.dir = settings.lang === "fa" ? "rtl" : "ltr";
+  $("pasteInput").placeholder = L.placeholder;
+  $("addBtn").textContent = L.add;
+  $("advBtn").innerHTML = ICON.sliders;
+  $("advBtn").title = L.advanced;
+  $("advNameLabel").textContent = L.advName;
+  $("advChecksumLabel").textContent = L.advChecksum;
+  $("advHint").textContent = L.advHint;
+  $("emptyTitle").textContent = L.emptyTitle;
+  $("emptySub").textContent = L.emptySub;
+  $("tryLinkBtn").textContent = L.tryLink;
+  $("dropText").textContent = L.drop;
+  $("langBtn").textContent = settings.lang === "fa" ? "EN" : "فا";
+  $("themeBtn").innerHTML =
+    document.documentElement.dataset.theme === "dark" ? ICON.sun : ICON.moon;
+  $("pauseAllBtn").innerHTML = `${ICON.pause}<span class="lbl">${L.pauseAll}</span>`;
+  $("resumeAllBtn").innerHTML = `${ICON.play}<span class="lbl">${L.resumeAll}</span>`;
+  const sortLabel = { newest: L.sortNewest, name: L.sortName,
+                      size: L.sortSize, progress: L.sortProgress }[sortKey];
+  $("sortBtn").innerHTML =
+    `${ICON.sort}<span class="lbl">${L.sort}: ${sortLabel}</span>`;
+  $("viewListBtn").innerHTML = ICON.list;
+  $("viewGridBtn").innerHTML = ICON.grid;
+  $("viewListBtn").classList.toggle("on", viewMode === "list");
+  $("viewGridBtn").classList.toggle("on", viewMode === "grid");
+  $("viewListBtn").setAttribute("aria-pressed", viewMode === "list");
+  $("viewGridBtn").setAttribute("aria-pressed", viewMode === "grid");
+  sidebarSig = ""; heroSig = ""; // labels may have changed
+}
+function renderAll() {
+  renderSidebar();
+  renderHero();
+  renderList();
+}
+
+/* ---------- toolbar / section events ---------- */
+$("addBtn").onclick = () => {
+  const v = $("pasteInput").value;
+  if (!v.trim()) return;
+  const opts = {
+    filename: $("advName").value.trim() || undefined,
+    checksum: $("advChecksum").value.trim() || undefined,
+  };
+  $("pasteInput").value = "";
+  $("advName").value = "";
+  $("advChecksum").value = "";
+  addFromText(v, opts);
+};
+$("pasteInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") $("addBtn").click();
+});
+$("advBtn").onclick = () => {
+  const panel = $("advPanel");
+  const open = panel.classList.toggle("hidden") === false;
+  $("advBtn").classList.toggle("on", open);
+  $("advBtn").setAttribute("aria-expanded", open);
+  if (open) $("advName").focus();
+};
+$("tryLinkBtn").onclick = () => {
+  $("pasteInput").value = SAMPLE_LINK;
+  $("pasteInput").focus();
+  $("pasteInput").select();
+};
+$("pauseAllBtn").onclick = pauseAll;
+$("resumeAllBtn").onclick = resumeAll;
+$("sortBtn").onclick = e => {
+  e.stopPropagation();
+  const L = t();
+  openMenu($("sortBtn"), [
+    ["newest", L.sortNewest], ["name", L.sortName],
+    ["size", L.sortSize], ["progress", L.sortProgress],
+  ].map(([key, label]) => ({
+    icon: ICON.sort, label, check: sortKey === key,
+    fn: () => { sortKey = key; store("zzodown-sort", key);
+                renderChrome(); renderList(); },
+  })));
+};
+$("viewListBtn").onclick = () => {
+  viewMode = "list"; store("zzodown-view", viewMode);
+  renderChrome(); renderList();
+};
+$("viewGridBtn").onclick = () => {
+  viewMode = "grid"; store("zzodown-view", viewMode);
+  renderChrome(); renderList();
+};
+document.addEventListener("paste", async e => {
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  const text = e.clipboardData?.getData("text");
+  if (text && (await invoke("extract_urls", { text }).catch(() => [])).length) {
+    e.preventDefault();
+    addFromText(text);
+  }
+});
+let dragDepth = 0;
+document.addEventListener("dragenter", e => {
+  e.preventDefault(); dragDepth++;
+  $("dropVeil").classList.remove("hidden");
+});
+document.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) { dragDepth = 0; $("dropVeil").classList.add("hidden"); }
+});
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  e.preventDefault(); dragDepth = 0;
+  $("dropVeil").classList.add("hidden");
+  const text = e.dataTransfer.getData("text/uri-list") ||
+               e.dataTransfer.getData("text/plain");
+  if (text) addFromText(text);
+});
+$("themeBtn").onclick = async () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  await saveSettings({ ...settings, theme: next });
+  renderChrome(); renderAll(); drawWave();
+};
+$("langBtn").onclick = async () => {
+  await saveSettings({ ...settings,
+    lang: settings.lang === "fa" ? "en" : "fa" });
+  rows.forEach(r => { r.last = {}; });
+  renderChrome(); renderAll(); drawWave();
+};
+
+/* ---------- data flow: coalesced renders, max ~4/sec ---------- */
+let renderTimer = null, lastRender = 0;
+function scheduleRender() {
+  if (renderTimer != null) return;
+  const wait = Math.max(0, RENDER_MS - (performance.now() - lastRender));
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    lastRender = performance.now();
+    renderAll();
+  }, wait);
+}
+let refreshInFlight = false, refreshAgain = false;
+async function refresh() {
+  if (refreshInFlight) { refreshAgain = true; return; }
+  refreshInFlight = true;
+  try {
+    setDownloads(await invoke("list_downloads"));
+    lastRender = performance.now();
+    renderAll();
+  } catch (_) { /* backend not ready yet; tick will retry */ }
+  refreshInFlight = false;
+  if (refreshAgain) { refreshAgain = false; refresh(); }
+}
+function onProgress(payload) {
+  const items = Array.isArray(payload) ? payload : [payload];
+  let needRefresh = false;
+  for (const item of items) {
+    if (!item || item.id == null) { needRefresh = true; continue; }
+    const prev = byId.get(String(item.id));
+    if (!prev) { needRefresh = true; continue; } // compact event, unknown id
+    const next = normDownload(item, prev);
+    byId.set(next.id, next);
+    downloads[indexById.get(next.id)] = next;
+    /* terminal transitions may carry path/error only in the full record */
+    if (next.status !== prev.status &&
+        ["completed", "failed", "checksum_failed"].includes(next.status) &&
+        !next.finished_path && !next.error) needRefresh = true;
+  }
+  recomputeSpeed();
+  scheduleRender();
+  if (needRefresh) scheduleRefresh();
+}
+let refreshTimer = null;
+function scheduleRefresh() {
+  if (refreshTimer != null) return;
+  refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); },
+    RENDER_MS);
+}
+
+/* ---------- init ---------- */
+(async () => {
+  try {
+    settings = mergeSettings(settings, await invoke("get_settings"));
+  } catch (_) { /* defaults */ }
+  document.documentElement.dataset.theme = settings.theme === "auto"
+    ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+    : settings.theme;
+  renderChrome();
+  renderAll();
+  drawWave();
+  await refresh();
+  try { await listen("download-updated", e => onProgress(e.payload)); }
+  catch (_) { /* safety tick below still refreshes while active */ }
+
+  let tick = 0;
+  setInterval(() => {           // single 1s housekeeping tick
+    tick++;
+    if (totalSpeed > 0 || speedHistory[speedHistory.length - 1] > 0) {
+      speedHistory.push(totalSpeed);
+      if (speedHistory.length > HISTORY_MAX) speedHistory.shift();
+      if (!document.hidden) drawWave();
+    }
+    if (tick % 5 === 0 && activeCount() > 0) refresh(); // safety net
+    if (tick % 3 === 0) checkClipboard();
+  }, 1000);
+  window.addEventListener("focus", checkClipboard);
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(drawWave, 120);
+  });
+})();

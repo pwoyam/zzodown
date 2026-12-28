@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zzodown</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="window">
+  <!-- Sidebar: rounded glass card -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
+          <path d="M4.5 19.5h15"/>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">zzodown</span>
+        <span class="brand-tag">Download. Organize. Enjoy.</span>
+      </span>
+    </div>
+    <nav id="sideNav"></nav>
+    <div class="side-foot">
+      <button class="side-btn" id="settingsBtn"></button>
+    </div>
+  </aside>
+
+  <main class="content">
+    <!-- Glassy wavy paste pill -->
+    <header class="toolbar">
+      <div class="paste-pill" id="pastePill">
+        <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>
+          <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
+        </svg>
+        <input id="pasteInput" type="text" autocomplete="off" spellcheck="false">
+        <button id="advBtn" class="adv-btn" aria-expanded="false" aria-controls="advPanel"></button>
+        <button id="addBtn" class="primary-btn"></button>
+      </div>
+      <button class="circle-btn" id="themeBtn" title="Theme"></button>
+      <button class="circle-btn lang-btn" id="langBtn">فا</button>
+    </header>
+
+    <!-- Advanced: rename + checksum (hidden by default) -->
+    <section id="advPanel" class="adv-panel hidden">
+      <label class="adv-field">
+        <span id="advNameLabel"></span>
+        <input id="advName" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="adv-field">
+        <span id="advChecksumLabel"></span>
+        <input id="advChecksum" type="text" autocomplete="off" spellcheck="false"
+               placeholder="sha256:…">
+      </label>
+      <p class="adv-hint" id="advHint"></p>
+    </section>
+
+    <!-- Speed hero -->
+    <section class="speed-hero" id="speedHero">
+      <canvas id="wave" aria-hidden="true"></canvas>
+      <div class="peak-tip hidden" id="peakTip"></div>
+      <div class="hero-main">
+        <div class="hero-arrow" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
+            <path d="M4.5 19.5h15"/>
+          </svg>
+        </div>
+        <div class="speed-readout">
+          <div class="speed-value">
+            <span id="speedNum">0</span><span class="speed-unit" id="speedUnit">B/s</span>
+          </div>
+          <div class="speed-sub">
+            <span class="status-dot" id="statusDot"></span>
+            <span id="speedSub"></span>
+          </div>
+        </div>
+      </div>
+      <div class="speed-stats" id="speedStats"></div>
+    </section>
+
+    <!-- Section header -->
+    <div class="section-head">
+      <h1 class="page-title" id="pageTitle"></h1>
+      <div class="section-actions">
+        <button class="pill-btn small" id="pauseAllBtn"></button>
+        <button class="pill-btn small" id="resumeAllBtn"></button>
+        <button class="pill-btn small" id="sortBtn" aria-haspopup="menu"></button>
+        <div class="view-toggle" role="group">
+          <button id="viewListBtn" aria-pressed="true"></button>
+          <button id="viewGridBtn" aria-pressed="false"></button>
+        </div>
+      </div>
+    </div>
+
+    <section class="group-card" id="listCard">
+      <div id="list"></div>
+      <div id="empty" class="empty hidden">
+        <svg class="empty-folder" viewBox="0 0 160 120" aria-hidden="true">
+          <defs>
+            <linearGradient id="folderBack" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#7CC0FF"/>
+              <stop offset="1" stop-color="#2E8CFF"/>
+            </linearGradient>
+            <linearGradient id="folderFront" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#BFE2FF"/>
+              <stop offset=".55" stop-color="#5FB0FF"/>
+              <stop offset="1" stop-color="#0A84FF"/>
+            </linearGradient>
+            <linearGradient id="folderGloss" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#fff" stop-opacity=".75"/>
+              <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <ellipse cx="80" cy="108" rx="52" ry="7" fill="#0A84FF" opacity=".16"/>
+          <path d="M18 34a8 8 0 0 1 8-8h34l10 12h64a8 8 0 0 1 8 8v8H18Z" fill="url(#folderBack)"/>
+          <rect x="30" y="30" width="100" height="52" rx="7" fill="#fff" opacity=".92"/>
+          <path d="M80 40v22m0 0 8-8m-8 8-8-8" stroke="#0A84FF" stroke-width="5"
+                fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M14 52a8 8 0 0 1 8-8h116a8 8 0 0 1 8 8l-6 44a10 10 0 0 1-10 8H30a10 10 0 0 1-10-8Z"
+                fill="url(#folderFront)"/>
+          <path d="M14 52a8 8 0 0 1 8-8h116a8 8 0 0 1 8 8l-1.6 12H15.6Z"
+                fill="url(#folderGloss)"/>
+        </svg>
+        <p id="emptyTitle"></p>
+        <small id="emptySub"></small>
+        <button class="primary-btn try-btn" id="tryLinkBtn"></button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Settings sheet -->
+<div id="sheetVeil" class="veil hidden"></div>
+<aside id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-head">
+    <h2 id="sheetTitle"></h2>
+    <button class="circle-btn" id="sheetClose">✕</button>
+  </div>
+  <div id="sheetBody"></div>
+</aside>
+
+<!-- Generic dropdown menu (sort + per-download actions) -->
+<div id="menu" class="menu hidden" role="menu"></div>
+
+<div id="toast" class="toast hidden">
+  <span id="toastText"></span>
+  <button id="toastYes" class="primary-btn small hidden"></button>
+  <button id="toastNo" class="circle-btn small">✕</button>
+</div>
+<div id="dropVeil" class="drop-veil hidden"><span id="dropText"></span></div>
+
+<script src="main.js"></script>
+</body>
+</html>
