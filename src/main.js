@@ -1103,6 +1103,7 @@ function setDropState(state) {           // idle | preview | manual
   $("addBtn").classList.toggle("hidden", state === "idle");
   $("clearBtn").classList.toggle("hidden", state === "idle");
   $("dropBtn").classList.toggle("manual", state === "manual");
+  $("dropBtn").classList.toggle("preview", state === "preview");
   if (state !== "preview") previewUrls = [];
   if (state === "idle") $("pasteInput").value = "";
 }

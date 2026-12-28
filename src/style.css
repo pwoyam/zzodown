@@ -500,3 +500,38 @@ html:not([data-theme=dark]) .overall-tip{border-color:#fff8f0;
   .set-value{max-width:110px}
   .settings-view .set-row label small{display:none}
 }
+
+/* ===== Floating settings + compact download button ===== */
+.settings-fab{position:fixed;right:22px;bottom:22px;z-index:45;width:52px;height:52px;
+  border-radius:50%;display:grid;place-items:center;cursor:pointer;
+  background:rgba(255,248,240,.72);color:#232323;border:1px solid rgba(35,35,35,.16);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  box-shadow:0 10px 28px rgba(35,35,35,.18),0 2px 0 rgba(35,35,35,.85);
+  transition:transform .45s var(--spring),box-shadow .3s var(--ease),background .25s,color .25s}
+.settings-fab span{display:none}
+.settings-fab svg{width:23px;height:23px;transition:transform .6s var(--spring)}
+.settings-fab:hover{transform:translateY(-3px);background:#f97316;color:#fff;
+  box-shadow:0 16px 34px rgba(249,115,22,.35),0 3px 0 rgba(35,35,35,.85)}
+.settings-fab:hover svg{transform:rotate(40deg)}
+.settings-fab:active{transform:translateY(1px) scale(.94)}
+.settings-fab:focus,.settings-fab:focus-visible{outline:0;
+  box-shadow:0 0 0 4px rgba(249,115,22,.3),0 2px 0 rgba(35,35,35,.85)}
+[data-theme=dark] .settings-fab{background:rgba(43,40,37,.78);color:#fff3e4;
+  border-color:rgba(255,243,228,.18);box-shadow:0 10px 28px rgba(0,0,0,.45),0 2px 0 rgba(0,0,0,.85)}
+[data-theme=dark] .settings-fab:hover{background:#f97316;color:#fff}
+
+/* compact, centered download button — expands only when typing/previewing */
+.toolbar{display:grid;justify-items:center}
+.drop-btn{width:min(440px,100%);padding:10px 12px 10px 14px;gap:12px;border-radius:99px;
+  transition:width .5s var(--spring),transform .4s var(--spring),box-shadow .3s var(--ease),
+             border-color .25s,background .25s,border-radius .4s var(--ease)}
+.drop-btn.manual,.drop-btn.preview{width:min(620px,100%);border-radius:20px}
+.drop-ico{width:38px;height:38px;border-radius:50%}
+.drop-ico svg{width:19px;height:19px}
+.drop-text b{font-size:14.5px}
+.drop-text small{font-size:11.5px}
+.drop-hint{justify-content:center;text-align:center}
+@media(max-width:760px){
+  .settings-fab{right:16px;bottom:16px;width:48px;height:48px}
+  .drop-btn{width:100%}
+}
