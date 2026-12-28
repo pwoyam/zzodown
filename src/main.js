@@ -1,5 +1,5 @@
 "use strict";
-/* zzodown frontend — light blue / white Apple-glass.
+/* zzodown frontend — orange / charcoal / milky cream, editorial flat.
    Smart Paste, drop anywhere, clipboard link offer.
 
    API contract (existing + planned, all new calls fail gracefully):
@@ -135,6 +135,7 @@ const ICON = {
   gear: svg('<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>'),
   moon: svg('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>'),
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/>'),
+  contrast: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" fill="currentColor" stroke="none"/>'),
   pause: svg('<path d="M9 5v14M15 5v14" stroke-width="2.4"/>'),
   play: svg('<path d="M8 5.5v13l11-6.5Z" fill="currentColor" stroke="none"/>'),
   x: svg('<path d="m6 6 12 12M18 6 6 18"/>'),
@@ -151,8 +152,8 @@ const ICON = {
 };
 
 /* extension pill colours (decorative only, by extension hash) */
-const EXT_COLORS = ["#0A84FF", "#BF5AF2", "#FF375F", "#FF9F0A",
-                    "#30D158", "#64D2FF", "#5E5CE6", "#98989F"];
+const EXT_COLORS = ["#E85D04", "#2B2B2B", "#B3541E", "#6B5D4F",
+                    "#8A3324", "#3E3E3E", "#C97B2D", "#57534E"];
 
 let settings = { lang: "en", theme: "auto", clipboard_watch: false,
                  connections: 8, auto_sort: false, download_dir: "",
@@ -429,7 +430,7 @@ function renderFilters() {
     item("completed", L.completed) + item("paused", L.paused);
   document.querySelectorAll(".seg-tab").forEach(b =>
     b.onclick = () => { if (filter !== b.dataset.filter) { filter = b.dataset.filter; renderAll(); } });
-  $("settingsBtn").innerHTML = ICON.gear;
+  $("settingsBtn").innerHTML = ICON.sun;
   $("settingsBtn").title = L.settings;
 }
 
@@ -700,9 +701,9 @@ function drawWave() {
   });
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, "rgba(10,132,255,.42)");
-  grad.addColorStop(0.65, "rgba(64,156,255,.20)");
-  grad.addColorStop(1, "rgba(100,210,255,.04)");
+  grad.addColorStop(0, "rgba(249,115,22,.30)");
+  grad.addColorStop(0.65, "rgba(249,115,22,.13)");
+  grad.addColorStop(1, "rgba(249,115,22,.02)");
   ctx.beginPath();
   ctx.moveTo(pts[0][0], h);
   pts.forEach(([x, y], i) => {
@@ -722,7 +723,7 @@ function drawWave() {
     const [px, py] = pts[i - 1];
     ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
   });
-  ctx.strokeStyle = "rgba(10,132,255,.9)";
+  ctx.strokeStyle = "#F97316";
   ctx.lineWidth = 2.4; ctx.lineJoin = "round"; ctx.stroke();
 
   /* peak dot + tooltip */
@@ -730,7 +731,7 @@ function drawWave() {
   if (peakPt && peak > 0) {
     ctx.beginPath();
     ctx.arc(peakPt[0], peakPt[1], 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#007AFF"; ctx.fill();
+    ctx.fillStyle = "#F97316"; ctx.fill();
     ctx.lineWidth = 2.5; ctx.strokeStyle = "#fff"; ctx.stroke();
     const label = `${t().peak} ${fmtSpeed(peak)}`;
     const sig = [label, Math.round(peakPt[0]), Math.round(peakPt[1])].join("|");
@@ -931,7 +932,7 @@ function renderChrome() {
   $("dropText").textContent = L.drop;
   $("langBtn").textContent = settings.lang === "fa" ? "EN" : "فا";
   $("themeBtn").innerHTML =
-    document.documentElement.dataset.theme === "dark" ? ICON.sun : ICON.moon;
+    ICON.contrast;
   $("pauseAllBtn").innerHTML = `${ICON.pause}<span class="lbl">${L.pauseAll}</span>`;
   $("resumeAllBtn").innerHTML = `${ICON.play}<span class="lbl">${L.resumeAll}</span>`;
   const sortLabel = { newest: L.sortNewest, name: L.sortName,
