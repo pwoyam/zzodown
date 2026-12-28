@@ -2,11 +2,14 @@
   "name": "zzodown",
   "version": "1.0.0",
   "private": true,
-  "description": "zzodown — simple, practical, beautiful download manager",
+  "description": "zzodown \u2014 simple, practical, beautiful download manager",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "icons": "node scripts/gen-icons.mjs",
+    "predev": "node scripts/gen-icons.mjs",
+    "prebuild": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

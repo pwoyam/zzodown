@@ -44,6 +44,7 @@ const I18N = {
     emptySub: "Paste a link above, drop it anywhere,\nor copy one and zzodown will offer to grab it.",
     tryLink: "Try a link",
     pause: "Pause", resume: "Resume", retry: "Retry", remove: "Remove",
+    removeFiles: "Remove + delete files",
     openFile: "Open file", reveal: "Show in folder", copyLink: "Copy link",
     copied: "Link copied", duplicate: "Already in your list",
     pauseAll: "Pause all", resumeAll: "Resume all",
@@ -101,6 +102,7 @@ const I18N = {
     emptySub: "بالا لینک بچسبان، هر جا رهایش کن،\nیا لینکی کپی کن تا zzodown پیشنهاد دانلود بدهد.",
     tryLink: "یک لینک امتحان کن",
     pause: "توقف", resume: "ادامه", retry: "تلاش دوباره", remove: "حذف",
+    removeFiles: "حذف + پاک کردن فایل",
     openFile: "باز کردن فایل", reveal: "نمایش در پوشه", copyLink: "کپی لینک",
     copied: "لینک کپی شد", duplicate: "از قبل در فهرست هست",
     pauseAll: "توقف همه", resumeAll: "ادامه همه",
@@ -369,34 +371,14 @@ async function act(fn) {
 }
 const pauseOne = d => act(() => invoke("pause_download", { id: d.id }));
 const resumeOne = d => act(() => invoke("resume_download", { id: d.id }));
-async function removeOne(d) {
-  await act(async () => {
-    try { await invoke("remove_download", { id: d.id, deleteFiles: false }); }
-    catch (e) {
-      if (!isArgError(e)) throw e;
-      await invoke("remove_download", { id: d.id });
-    }
-  });
+async function removeOne(d, deleteFiles = false) {
+  await act(() =>
+    invoke("remove_download", { id: d.id, deleteFiles: !!deleteFiles }));
 }
-async function openOne(d) {
-  await act(async () => {
-    try { await invoke("open_file", { id: d.id }); }
-    catch (_) {
-      if (!d.finished_path) throw new Error(t().failed);
-      await invoke("plugin:opener|open_path", { path: d.finished_path });
-    }
-  });
-}
-async function revealOne(d) {
-  await act(async () => {
-    try { await invoke("reveal_download", { id: d.id }); }
-    catch (_) {
-      if (!d.finished_path) throw new Error(t().failed);
-      await invoke("plugin:opener|reveal_item_in_dir",
-        { path: d.finished_path });
-    }
-  });
-}
+/* Open/reveal go through backend commands only: the backend
+   validates the path is inside a download folder. */
+const openOne = d => act(() => invoke("open_file", { id: d.id }));
+const revealOne = d => act(() => invoke("reveal_download", { id: d.id }));
 async function copyLink(d) {
   try { await navigator.clipboard.writeText(d.url); }
   catch (_) {
@@ -523,7 +505,7 @@ function buildRow(d) {
     menuBtn: el.querySelector(".menu-btn") };
   r.primary.onclick = () => {
     const cur = byId.get(r.id); if (!cur) return;
-    if (cur.status === "downloading") pauseOne(cur);
+    if (["downloading", "queued"].includes(cur.status)) pauseOne(cur);
     else if (cur.status === "completed") openOne(cur);
     else resumeOne(cur);
   };
@@ -539,9 +521,9 @@ function buildRow(d) {
 function openRowMenu(anchor, d) {
   const L = t();
   const items = [];
-  if (d.status === "downloading")
+  if (["downloading", "queued"].includes(d.status))
     items.push({ icon: ICON.pause, label: L.pause, fn: () => pauseOne(d) });
-  if (["paused", "queued"].includes(d.status))
+  if (d.status === "paused")
     items.push({ icon: ICON.play, label: L.resume, fn: () => resumeOne(d) });
   if (["failed", "cancelled", "checksum_failed"].includes(d.status))
     items.push({ icon: ICON.retry, label: L.retry, fn: () => resumeOne(d) });
@@ -559,7 +541,9 @@ function openRowMenu(anchor, d) {
                    fn: () => setPriority(d, key) }));
   }
   items.push({ icon: ICON.trash, label: L.remove, danger: true,
-               fn: () => removeOne(d) });
+               fn: () => removeOne(d, false) });
+  items.push({ icon: ICON.trash, label: L.removeFiles, danger: true,
+               fn: () => removeOne(d, true) });
   openMenu(anchor, items);
 }
 
@@ -571,20 +555,19 @@ const setHtml = (r, key, el, value) => {
 };
 
 function segmentFractions(d) {
+  /* Real per-segment progress from the engine: each bar is one
+     connection's actual byte range. Before segments exist (queued)
+     or for unknown sizes, one honest overall bar. */
   if (Array.isArray(d.segments) && d.segments.length) {
-    return d.segments.slice(0, 16).map(s => {
+    return d.segments.map(s => {
       if (typeof s === "number") return Math.max(0, Math.min(1, s));
-      const tot = s.total ?? s.size ?? 0;
+      const tot = s.total ?? s.size ??
+        (s.end != null && s.start != null ? s.end - s.start + 1 : 0);
       const got = s.downloaded ?? s.done ?? 0;
       return tot > 0 ? Math.max(0, Math.min(1, got / tot)) : 0;
     });
   }
-  /* No per-segment data: stagger the overall progress across the
-     connection segments, like parallel chunks filling. */
-  const segN = Math.max(1, Math.min(16, d.connections || 8));
-  const p = Math.min(100, d.percent || 0) / 100;
-  return Array.from({ length: segN }, (_, i) =>
-    Math.max(0, Math.min(1, p * segN - i)));
+  return [Math.max(0, Math.min(1, (d.percent || 0) / 100))];
 }
 
 function updateRow(d) {
@@ -660,7 +643,7 @@ function updateRow(d) {
   setText(r, "speed", r.speed,
     d.status === "downloading" ? fmtSpeed(d.speed) : "");
 
-  const primary = d.status === "downloading"
+  const primary = ["downloading", "queued"].includes(d.status)
       ? [ICON.pause, L.pause, ""]
     : d.status === "completed"
       ? [ICON.open, L.openFile, ""]

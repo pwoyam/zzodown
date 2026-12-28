@@ -208,6 +208,19 @@ fn set_settings(state: State<'_, AppState>, settings: Settings) -> Settings {
 
 /// Resolve the on-disk path for open/reveal: an explicit `path`, else
 /// the finished file of download `id`, else (reveal only) its folder.
+/// An explicit path is only honored inside a known download folder
+/// (the configured download dir or a download's dest dir) — the
+/// frontend must not be able to open arbitrary paths.
+fn path_allowed(state: &State<'_, AppState>, path: &str) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let target = canon(Path::new(path));
+    let mut roots = vec![state.settings().download_dir];
+    roots.extend(state.manager.list().into_iter().map(|d| d.dest_dir));
+    roots
+        .iter()
+        .any(|root| target.starts_with(canon(Path::new(root))))
+}
+
 fn resolve_path(
     state: &State<'_, AppState>,
     id: Option<String>,
@@ -215,7 +228,10 @@ fn resolve_path(
     allow_folder: bool,
 ) -> Result<String, String> {
     if let Some(path) = path.filter(|p| !p.is_empty()) {
-        return Ok(path);
+        if path_allowed(state, &path) {
+            return Ok(path);
+        }
+        return Err("path is outside the download folders".into());
     }
     let id = id.ok_or_else(|| "id or path is required".to_string())?;
     let info = state
@@ -332,6 +348,13 @@ pub fn run() {
             let handle = app.handle().clone();
             let (settings, settings_path) = load_settings(&handle);
             let manager = Arc::new(DownloadManager::new());
+            // Persist + restore the download list across restarts.
+            let data_dir = handle
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."));
+            manager.set_persistence_path(data_dir.join("downloads.json"));
+            manager.restore_list();
             manager.set_max_concurrent(settings.max_concurrent);
             manager.set_speed_limit_bps(settings.speed_limit_bps);
             // Forward progress to the frontend and fire a system

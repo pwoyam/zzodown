@@ -222,13 +222,23 @@ pub fn category_for(filename: &str) -> &'static str {
 }
 
 fn percent_decode(s: &str) -> String {
+    // Total function: never slice the &str at byte offsets (a malformed
+    // escape like "100%a\u{633}.zip" used to panic on a non-char-boundary).
     let bytes = s.as_bytes();
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
                 i += 3;
                 continue;
             }
@@ -240,19 +250,39 @@ fn percent_decode(s: &str) -> String {
 }
 
 pub fn safe_name(name: &str) -> String {
+    // Strip path separators, control chars, and every character Windows
+    // forbids in filenames ( : ? * < > | " ), on every platform, so a
+    // name that is fine on macOS does not break on Windows.
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || (c as u32) < 0x20 {
+            if matches!(c, '/' | '\\' | ':' | '?' | '*' | '<' | '>' | '|' | '"')
+                || (c as u32) < 0x20
+            {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').trim();
+    // Windows also forbids trailing dots/spaces.
+    let trimmed = cleaned
+        .trim()
+        .trim_end_matches(['.', ' '])
+        .trim_start_matches('.')
+        .trim();
     if trimmed.is_empty() {
-        "download".to_string()
+        return "download".to_string();
+    }
+    // Reserved DOS device names (with or without extension).
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        format!("_{trimmed}")
     } else {
         trimmed.to_string()
     }
@@ -391,6 +421,64 @@ fn unique_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn header_str(resp: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Reserve a filename in `dir` that collides with nothing: no other
+/// download in the same folder, no finished file, and no `.part` /
+/// sidecar belonging to a different URL. A sidecar whose URL matches
+/// this download is its own resume state and may be reused.
+fn reserve_filename(
+    dir: &Path,
+    wanted: &str,
+    url: &str,
+    taken: &std::collections::HashSet<String>,
+) -> String {
+    let free = |name: &str| -> bool {
+        if taken.contains(name) {
+            return false;
+        }
+        if dir.join(name).exists() {
+            return false;
+        }
+        let sidecar = dir.join(format!("{name}.part.zzodown.json"));
+        if sidecar.exists() {
+            let own = std::fs::read_to_string(&sidecar)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v["url"].as_str().map(|u| u == url))
+                .unwrap_or(false);
+            if !own {
+                return false;
+            }
+        } else if dir.join(format!("{name}.part")).exists() {
+            return false;
+        }
+        true
+    };
+    if free(wanted) {
+        return wanted.to_string();
+    }
+    let path = Path::new(wanted);
+    let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("file");
+    let ext = path.extension().and_then(|x| x.to_str());
+    for i in 1..10000 {
+        let cand = match ext {
+            Some(e) => format!("{stem} ({i}).{e}"),
+            None => format!("{stem} ({i})"),
+        };
+        if free(&cand) {
+            return cand;
+        }
+    }
+    wanted.to_string()
+}
+
 // ---------------------------------------------------------------------------
 // Download state
 // ---------------------------------------------------------------------------
@@ -427,6 +515,11 @@ pub struct DownloadInfo {
     /// Bandwidth/queue priority: "high" | "normal" | "low".
     #[serde(default)]
     pub priority: Priority,
+    /// Real per-segment progress (start/end inclusive, done bytes).
+    /// Empty before the download starts; single-connection downloads
+    /// report one segment spanning the whole file.
+    #[serde(default)]
+    pub segments: Vec<Segment>,
 }
 
 /// Optional per-download settings for [`DownloadManager::add_with_options`].
@@ -465,6 +558,19 @@ struct Download {
     last_emit: Mutex<Option<Instant>>,
     speed_state: Mutex<(u64, Instant, f64)>, // last bytes, last time, smoothed speed
     bucket: Mutex<(f64, Instant)>,           // weighted rate-limit tokens
+    /// Server validators captured at probe time, persisted in the
+    /// sidecar and sent as If-Range on resume so a changed file on
+    /// the server is detected instead of silently mixed.
+    etag: Mutex<Option<String>>,
+    last_modified: Mutex<Option<String>>,
+    /// Set by remove(): suppresses sidecar writes / finish rename so
+    /// deleted files are not recreated by a winding-down worker.
+    removed: AtomicBool,
+    /// Set by a worker that detected the server file changed
+    /// (validator mismatch / 200 instead of 206): restart cleanly.
+    restart: AtomicBool,
+    /// Set when the server claimed Range support but answers 200.
+    range_broken: AtomicBool,
 }
 
 impl Download {
@@ -487,6 +593,20 @@ impl Download {
     fn snapshot(&self) -> DownloadInfo {
         let mut info = self.info.lock().unwrap().clone();
         info.downloaded = self.downloaded();
+        info.segments = {
+            let segs = self.segments.lock().unwrap();
+            if !segs.is_empty() {
+                segs.clone()
+            } else if info.total > 0 {
+                vec![Segment {
+                    start: 0,
+                    end: info.total - 1,
+                    done: self.single_done.load(Ordering::Relaxed).min(info.total),
+                }]
+            } else {
+                Vec::new()
+            }
+        };
         info.percent = if info.total > 0 {
             (1000.0 * info.downloaded as f64 / info.total as f64).round() / 10.0
         } else {
@@ -524,7 +644,41 @@ impl Download {
         i.status = status.to_string();
         i.error = error.to_string();
     }
+    fn validator(&self) -> Option<String> {
+        self.etag
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| self.last_modified.lock().unwrap().clone())
+    }
+    /// Compare a response's validators with the stored ones, adopting
+    /// fresh values. Returns true when the server file has CHANGED
+    /// since the stored progress was downloaded.
+    fn check_validators(&self, resp: &reqwest::Response) -> bool {
+        let mut changed = false;
+        if let Some(etag) = header_str(resp, reqwest::header::ETAG) {
+            let mut cur = self.etag.lock().unwrap();
+            if let Some(old) = cur.as_ref() {
+                if *old != etag {
+                    changed = true;
+                }
+            }
+            *cur = Some(etag);
+        } else if let Some(lm) = header_str(resp, reqwest::header::LAST_MODIFIED) {
+            let mut cur = self.last_modified.lock().unwrap();
+            if let Some(old) = cur.as_ref() {
+                if *old != lm {
+                    changed = true;
+                }
+            }
+            *cur = Some(lm);
+        }
+        changed
+    }
     fn save_state(&self) {
+        if self.removed.load(Ordering::Relaxed) {
+            return; // removed: never recreate the sidecar
+        }
         let data = {
             let info = self.info.lock().unwrap();
             serde_json::json!({
@@ -533,6 +687,8 @@ impl Download {
                 "priority": info.priority.as_str(),
                 "segments": *self.segments.lock().unwrap(),
                 "single_done": self.single_done.load(Ordering::Relaxed),
+                "etag": *self.etag.lock().unwrap(),
+                "last_modified": *self.last_modified.lock().unwrap(),
             })
         };
         let _ = std::fs::write(self.sidecar_path(), data.to_string());
@@ -562,6 +718,18 @@ impl Download {
         if let Some(saved) = v["priority"].as_str() {
             if let Ok(priority) = Priority::parse(saved) {
                 self.info.lock().unwrap().priority = priority;
+            }
+        }
+        if let Some(etag) = v["etag"].as_str() {
+            let mut cur = self.etag.lock().unwrap();
+            if cur.is_none() {
+                *cur = Some(etag.to_string());
+            }
+        }
+        if let Some(lm) = v["last_modified"].as_str() {
+            let mut cur = self.last_modified.lock().unwrap();
+            if cur.is_none() {
+                *cur = Some(lm.to_string());
             }
         }
         if let Some(expected) = v["expected_sha256"].as_str() {
@@ -604,6 +772,11 @@ pub struct DownloadManager {
     /// Captured so sync entry points (resume, set_max_concurrent, …)
     /// can spawn even when called outside a Tokio runtime context.
     runtime: Mutex<Option<tokio::runtime::Handle>>,
+    /// Where the download list is persisted (None = in-memory only).
+    persistence_path: Mutex<Option<PathBuf>>,
+    /// Stall timeout for a single read (ms). A connection that goes
+    /// silent longer than this errors and is retried.
+    read_timeout_ms: AtomicU64,
 }
 
 impl Default for DownloadManager {
@@ -617,6 +790,7 @@ impl DownloadManager {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(30))
             // Bounded idle pool: enough to reuse connections across
             // segments/downloads without holding sockets forever.
             .pool_max_idle_per_host(32)
@@ -635,11 +809,116 @@ impl DownloadManager {
             on_progress: Mutex::new(None),
             counter: AtomicU64::new(0),
             runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
+            persistence_path: Mutex::new(None),
+            read_timeout_ms: AtomicU64::new(30_000),
         }
     }
 
     pub fn set_progress_callback(&self, cb: ProgressCallback) {
         *self.on_progress.lock().unwrap() = Some(cb);
+    }
+
+    /// Stall timeout for one read (default 30 s). A connection that
+    /// goes silent longer than this is dropped and retried.
+    pub fn set_read_timeout(&self, timeout: Duration) {
+        self.read_timeout_ms
+            .store(timeout.as_millis().max(50) as u64, Ordering::Relaxed);
+    }
+    fn read_timeout(&self) -> Duration {
+        Duration::from_millis(self.read_timeout_ms.load(Ordering::Relaxed).max(50))
+    }
+
+    /// Persist the download list to `path` (JSON) on every state
+    /// change, so closing the app no longer loses the list.
+    pub fn set_persistence_path(&self, path: PathBuf) {
+        // Do not persist here: that would overwrite the saved list
+        // with the (still empty) in-memory one before restore_list().
+        *self.persistence_path.lock().unwrap() = Some(path);
+    }
+
+    fn persist_list(&self) {
+        let Some(path) = self.persistence_path.lock().unwrap().clone() else {
+            return;
+        };
+        let records: Vec<serde_json::Value> = self
+            .downloads
+            .lock()
+            .unwrap()
+            .values()
+            .map(|dl| {
+                let info = dl.snapshot();
+                serde_json::json!({
+                    "info": info,
+                    "etag": *dl.etag.lock().unwrap(),
+                    "last_modified": *dl.last_modified.lock().unwrap(),
+                    "range_ok": dl.range_ok.load(Ordering::Relaxed),
+                    "single_done": dl.single_done.load(Ordering::Relaxed),
+                })
+            })
+            .collect();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Write-then-rename so a crash mid-write keeps the old list.
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string(&records).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    /// Restore a list previously written by `set_persistence_path`.
+    /// Downloads that were queued/downloading come back as paused and
+    /// resumable (their `.part` + sidecar carry the progress).
+    /// Returns how many entries were restored.
+    pub fn restore_list(&self) -> usize {
+        let Some(path) = self.persistence_path.lock().unwrap().clone() else {
+            return 0;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
+        let Ok(records) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else {
+            return 0;
+        };
+        let mut restored = 0;
+        for rec in records {
+            let Ok(mut info) = serde_json::from_value::<DownloadInfo>(rec["info"].clone()) else {
+                continue;
+            };
+            if matches!(info.status.as_str(), "downloading" | "queued") {
+                info.status = "paused".into();
+            }
+            info.speed = 0;
+            info.eta = None;
+            info.duplicate = false;
+            let segments = info.segments.clone();
+            let dl = Arc::new(Download {
+                segments: Mutex::new(segments),
+                single_done: AtomicU64::new(rec["single_done"].as_u64().unwrap_or(0)),
+                range_ok: AtomicBool::new(rec["range_ok"].as_bool().unwrap_or(false)),
+                pause: AtomicBool::new(false),
+                cancel: AtomicBool::new(false),
+                running: AtomicBool::new(false),
+                last_emit: Mutex::new(None),
+                speed_state: Mutex::new((0, Instant::now(), 0.0)),
+                bucket: Mutex::new((0.0, Instant::now())),
+                etag: Mutex::new(rec["etag"].as_str().map(|x| x.to_string())),
+                last_modified: Mutex::new(rec["last_modified"].as_str().map(|x| x.to_string())),
+                removed: AtomicBool::new(false),
+                restart: AtomicBool::new(false),
+                range_broken: AtomicBool::new(false),
+                info: Mutex::new(info),
+            });
+            // Sidecar (if present) is the freshest progress source.
+            dl.load_state();
+            let id = dl.info.lock().unwrap().id.clone();
+            let mut downloads = self.downloads.lock().unwrap();
+            if !downloads.contains_key(&id) {
+                downloads.insert(id, dl);
+                restored += 1;
+            }
+        }
+        restored
     }
 
     // ---------------- settings ----------------
@@ -720,6 +999,7 @@ impl DownloadManager {
     }
 
     fn emit_force(&self, dl: &Download) {
+        self.persist_list();
         *dl.last_emit.lock().unwrap() = Some(Instant::now());
         let cb = self.on_progress.lock().unwrap().clone();
         if let Some(cb) = cb {
@@ -830,39 +1110,58 @@ impl DownloadManager {
         self.emit_force(&dl);
     }
 
-    async fn probe(&self, url: &str) -> Result<(u64, bool, String), String> {
+    /// Probe size / range support / filename / validators.
+    /// Range support is always verified with a real 1-byte Range GET:
+    /// a server that advertises Accept-Ranges but answers 200 is
+    /// treated as no-range from the start (single-connection).
+    async fn probe(
+        &self,
+        url: &str,
+    ) -> Result<(u64, bool, String, Option<String>, Option<String>), String> {
+        let mut head: Option<(u64, String, Option<String>, Option<String>)> = None;
         if let Ok(resp) = self.client.head(url).send().await {
             if resp.status().is_success() {
-                let total = content_length(&resp);
-                let range_ok = resp
-                    .headers()
-                    .get(reqwest::header::ACCEPT_RANGES)
-                    .and_then(|v| v.to_str().ok())
-                    .map(|v| v.to_ascii_lowercase().contains("bytes"))
-                    .unwrap_or(false);
-                let name = filename_from(
-                    resp.headers()
-                        .get(reqwest::header::CONTENT_DISPOSITION)
-                        .and_then(|v| v.to_str().ok()),
-                    url,
-                );
-                if total > 0 && range_ok {
-                    return Ok((total, true, name));
-                }
-                if total > 0 {
-                    // HEAD may omit Accept-Ranges; verify with one byte.
-                    if let Ok((t2, ok2, _)) = self.probe_range(url).await {
-                        return Ok((if t2 > 0 { t2 } else { total }, ok2, name));
-                    }
-                    return Ok((total, false, name));
-                }
-                return Ok((total, range_ok, name));
+                head = Some((
+                    content_length(&resp),
+                    filename_from(
+                        resp.headers()
+                            .get(reqwest::header::CONTENT_DISPOSITION)
+                            .and_then(|v| v.to_str().ok()),
+                        url,
+                    ),
+                    header_str(&resp, reqwest::header::ETAG),
+                    header_str(&resp, reqwest::header::LAST_MODIFIED),
+                ));
             }
         }
-        self.probe_range(url).await
+        match self.probe_range(url).await {
+            Ok((total, range_ok, name, etag, last_modified)) => {
+                let (head_total, head_name, head_etag, head_lm) =
+                    head.unwrap_or((0, name.clone(), None, None));
+                Ok((
+                    if total > 0 { total } else { head_total },
+                    range_ok,
+                    if name.is_empty() || name == "download" {
+                        head_name
+                    } else {
+                        name
+                    },
+                    etag.or(head_etag),
+                    last_modified.or(head_lm),
+                ))
+            }
+            Err(e) => match head {
+                // Range probe failed but HEAD worked: single-connection.
+                Some((total, name, etag, lm)) if total > 0 => Ok((total, false, name, etag, lm)),
+                _ => Err(e),
+            },
+        }
     }
 
-    async fn probe_range(&self, url: &str) -> Result<(u64, bool, String), String> {
+    async fn probe_range(
+        &self,
+        url: &str,
+    ) -> Result<(u64, bool, String, Option<String>, Option<String>), String> {
         let resp = self
             .client
             .get(url)
@@ -876,6 +1175,8 @@ impl DownloadManager {
                 .and_then(|v| v.to_str().ok()),
             url,
         );
+        let etag = header_str(&resp, reqwest::header::ETAG);
+        let last_modified = header_str(&resp, reqwest::header::LAST_MODIFIED);
         if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
             let total = resp
                 .headers()
@@ -883,9 +1184,9 @@ impl DownloadManager {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.rsplit('/').next().and_then(|n| n.trim().parse().ok()))
                 .unwrap_or(0);
-            Ok((total, true, name))
+            Ok((total, true, name, etag, last_modified))
         } else if resp.status().is_success() {
-            Ok((content_length(&resp), false, name))
+            Ok((content_length(&resp), false, name, etag, last_modified))
         } else {
             Err(format!("HTTP {}", resp.status()))
         }
@@ -934,18 +1235,41 @@ impl DownloadManager {
             _ => String::new(),
         };
         let connections = options.connections.clamp(1, 32);
-        let (total, range_ok, probed_name) = self.probe(&url).await?;
-        let filename = match &options.filename {
+        let (total, range_ok, probed_name, etag, last_modified) = self.probe(&url).await?;
+        let wanted_name = match &options.filename {
             Some(name) if !name.trim().is_empty() => safe_name(name.trim()),
             _ => probed_name,
         };
-        let category = category_for(&filename).to_string();
+        let category = category_for(&wanted_name).to_string();
         let dir = if options.auto_sort {
             dest_dir.join(&category)
         } else {
             dest_dir.to_path_buf()
         };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // Duplicate check + filename reservation atomically under the
+        // downloads lock: two same-name downloads must never share a
+        // `.part` file (that silently corrupted both).
+        let filename = {
+            let downloads = self.downloads.lock().unwrap();
+            let duplicate = downloads.values().find(|other| {
+                let i = other.info.lock().unwrap();
+                i.url == url
+                    && same_dir(&i.dest_dir, &dir)
+                    && ["queued", "downloading", "paused", "completed"].contains(&i.status.as_str())
+            });
+            if let Some(existing) = duplicate {
+                let mut info = existing.snapshot();
+                info.duplicate = true;
+                return Ok(info);
+            }
+            let taken: std::collections::HashSet<String> = downloads
+                .values()
+                .filter(|other| same_dir(&other.info.lock().unwrap().dest_dir, &dir))
+                .map(|other| other.info.lock().unwrap().filename.clone())
+                .collect();
+            reserve_filename(&dir, &wanted_name, &url, &taken)
+        };
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let created = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -972,6 +1296,7 @@ impl DownloadManager {
                 sha256: String::new(),
                 duplicate: false,
                 priority: options.priority,
+                segments: Vec::new(),
             }),
             segments: Mutex::new(Vec::new()),
             single_done: AtomicU64::new(0),
@@ -982,22 +1307,14 @@ impl DownloadManager {
             last_emit: Mutex::new(None),
             speed_state: Mutex::new((0, Instant::now(), 0.0)),
             bucket: Mutex::new((0.0, Instant::now())),
+            etag: Mutex::new(etag),
+            last_modified: Mutex::new(last_modified),
+            removed: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
+            range_broken: AtomicBool::new(false),
         });
-        // Duplicate check + insert atomically, so two simultaneous adds
-        // of the same URL + folder cannot both slip through.
         {
             let mut downloads = self.downloads.lock().unwrap();
-            let duplicate = downloads.values().find(|other| {
-                let i = other.info.lock().unwrap();
-                i.url == url
-                    && same_dir(&i.dest_dir, &dir)
-                    && ["queued", "downloading", "paused", "completed"].contains(&i.status.as_str())
-            });
-            if let Some(existing) = duplicate {
-                let mut info = existing.snapshot();
-                info.duplicate = true;
-                return Ok(info);
-            }
             let id = dl.info.lock().unwrap().id.clone();
             downloads.insert(id, dl.clone());
         }
@@ -1081,7 +1398,25 @@ impl DownloadManager {
     pub fn resume(self: &Arc<Self>, id: &str) -> Result<DownloadInfo, String> {
         let dl = self.get(id)?;
         let status = dl.info.lock().unwrap().status.clone();
-        if ["paused", "error", "cancelled", "queued"].contains(&status.as_str()) {
+        if status == "checksum_failed" {
+            // Retry means download it again from scratch: drop the
+            // failed file and all progress, then re-queue.
+            let finished = dl.info.lock().unwrap().finished_path.clone();
+            if !finished.is_empty() {
+                let _ = std::fs::remove_file(&finished);
+            }
+            let _ = std::fs::remove_file(dl.part_path());
+            let _ = std::fs::remove_file(dl.sidecar_path());
+            dl.segments.lock().unwrap().clear();
+            dl.single_done.store(0, Ordering::Relaxed);
+            {
+                let mut i = dl.info.lock().unwrap();
+                i.finished_path = String::new();
+                i.sha256 = String::new();
+            }
+        }
+        if ["paused", "error", "cancelled", "queued", "checksum_failed"].contains(&status.as_str())
+        {
             dl.pause.store(false, Ordering::Relaxed);
             dl.cancel.store(false, Ordering::Relaxed);
             dl.set_status("queued", "");
@@ -1097,7 +1432,7 @@ impl DownloadManager {
         let mut items: Vec<DownloadInfo> = self
             .list()
             .into_iter()
-            .filter(|d| ["paused", "error"].contains(&d.status.as_str()))
+            .filter(|d| ["paused", "error", "checksum_failed"].contains(&d.status.as_str()))
             .collect();
         items.sort_by_key(|d| d.created);
         for item in &items {
@@ -1131,13 +1466,21 @@ impl DownloadManager {
     pub fn remove(&self, id: &str, delete_files: bool) {
         self.dequeue(id);
         if let Some(dl) = self.downloads.lock().unwrap().remove(id) {
+            // Mark removed first: a winding-down worker must not
+            // recreate the sidecar or rename the .part back.
+            dl.removed.store(true, Ordering::Relaxed);
             dl.cancel.store(true, Ordering::Relaxed);
             dl.pause.store(true, Ordering::Relaxed);
             if delete_files {
                 let _ = std::fs::remove_file(dl.part_path());
                 let _ = std::fs::remove_file(dl.sidecar_path());
+                let finished = dl.info.lock().unwrap().finished_path.clone();
+                if !finished.is_empty() {
+                    let _ = std::fs::remove_file(&finished);
+                }
             }
         }
+        self.persist_list();
     }
 
     pub fn list(&self) -> Vec<DownloadInfo> {
@@ -1154,13 +1497,49 @@ impl DownloadManager {
 
     // ---------------- core ----------------
 
+    fn reset_progress(&self, dl: &Download) {
+        dl.segments.lock().unwrap().clear();
+        dl.single_done.store(0, Ordering::Relaxed);
+        let _ = std::fs::remove_file(dl.part_path());
+        let _ = std::fs::remove_file(dl.sidecar_path());
+    }
+
     async fn run(self: &Arc<Self>, dl: Arc<Download>) {
         let total = dl.info.lock().unwrap().total;
-        let result = if dl.range_ok.load(Ordering::Relaxed) && total > 0 {
-            self.run_segmented(dl.clone()).await
-        } else {
-            self.run_single(dl.clone()).await
-        };
+        let mut result = Err("not started".to_string());
+        for _ in 0..4 {
+            dl.restart.store(false, Ordering::Relaxed);
+            dl.range_broken.store(false, Ordering::Relaxed);
+            result = if dl.range_ok.load(Ordering::Relaxed) && total > 0 {
+                self.run_segmented(dl.clone()).await
+            } else {
+                self.run_single(dl.clone()).await
+            };
+            match &result {
+                Err(e) if e == "__restart__" => {
+                    // Server file changed under our partial progress:
+                    // throw the partial away and start cleanly rather
+                    // than delivering a mix of two versions.
+                    self.reset_progress(&dl);
+                    continue;
+                }
+                Err(e) if e == "__range_broken__" => {
+                    // Server claimed Range support but answers 200:
+                    // fall back to a single connection.
+                    dl.range_ok.store(false, Ordering::Relaxed);
+                    self.reset_progress(&dl);
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        let result = result.map_err(|e| {
+            if e.starts_with("__") {
+                "server file kept changing during download".to_string()
+            } else {
+                e
+            }
+        });
         match result {
             Ok(()) => {
                 if dl.cancel.load(Ordering::Relaxed) {
@@ -1252,6 +1631,12 @@ impl DownloadManager {
                 _ => {}
             }
         }
+        if dl.restart.load(Ordering::Relaxed) {
+            return Err("__restart__".into());
+        }
+        if dl.range_broken.load(Ordering::Relaxed) {
+            return Err("__range_broken__".into());
+        }
         dl.save_state();
         let all_done = dl.segments.lock().unwrap().iter().all(|s| s.complete());
         if !all_done && !dl.cancel.load(Ordering::Relaxed) && !dl.pause.load(Ordering::Relaxed) {
@@ -1273,25 +1658,63 @@ impl DownloadManager {
             if seg.complete()
                 || dl.cancel.load(Ordering::Relaxed)
                 || dl.pause.load(Ordering::Relaxed)
+                || dl.restart.load(Ordering::Relaxed)
+                || dl.range_broken.load(Ordering::Relaxed)
             {
                 return Ok(());
             }
             let start = seg.start + seg.done;
-            let resp = self
-                .client
-                .get(url)
-                .header(
-                    reqwest::header::RANGE,
-                    format!("bytes={}-{}", start, seg.end),
-                )
-                .send()
-                .await;
+            let mut req = self.client.get(url).header(
+                reqwest::header::RANGE,
+                format!("bytes={}-{}", start, seg.end),
+            );
+            if let Some(validator) = dl.validator() {
+                req = req.header(reqwest::header::IF_RANGE, validator);
+            }
+            // Send with a pause/cancel poll so Pause is prompt even
+            // while the server is stalling before responding.
+            let mut send_fut = Box::pin(req.send());
+            let resp = loop {
+                tokio::select! {
+                    r = &mut send_fut => break r,
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                        if dl.cancel.load(Ordering::Relaxed)
+                            || dl.pause.load(Ordering::Relaxed)
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+            };
             let resp = match resp {
-                Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
-                Ok(r) if r.status().is_success() && start == 0 => r,
+                Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
+                    if dl.check_validators(&r) && dl.downloaded() > 0 {
+                        dl.restart.store(true, Ordering::Relaxed);
+                        return Err("__restart__".into());
+                    }
+                    r
+                }
+                Ok(r) if r.status().is_success() => {
+                    // 200 to a Range request: either the file changed
+                    // (If-Range mismatch) or the server never really
+                    // supported ranges. Only accept it when this one
+                    // segment is the whole file and nothing is done.
+                    let total = dl.info.lock().unwrap().total;
+                    let whole_file = seg.start == 0 && seg.end + 1 == total;
+                    if whole_file && dl.downloaded() == 0 {
+                        dl.check_validators(&r);
+                        r
+                    } else if dl.check_validators(&r) {
+                        dl.restart.store(true, Ordering::Relaxed);
+                        return Err("__restart__".into());
+                    } else {
+                        dl.range_broken.store(true, Ordering::Relaxed);
+                        return Err("__range_broken__".into());
+                    }
+                }
                 Ok(r) => {
                     failures += 1;
-                    if failures > 20 {
+                    if failures > 10 {
                         return Err(format!("HTTP {}", r.status()));
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1299,7 +1722,7 @@ impl DownloadManager {
                 }
                 Err(e) => {
                     failures += 1;
-                    if failures > 20 {
+                    if failures > 10 {
                         return Err(e.to_string());
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1308,7 +1731,28 @@ impl DownloadManager {
             };
             let mut stream = resp.bytes_stream();
             let mut stream_err: Option<String> = None;
-            while let Some(chunk) = stream.next().await {
+            let mut last_chunk = Instant::now();
+            loop {
+                let chunk =
+                    match tokio::time::timeout(Duration::from_millis(200), stream.next()).await {
+                        Err(_) => {
+                            if dl.cancel.load(Ordering::Relaxed)
+                                || dl.pause.load(Ordering::Relaxed)
+                                || dl.restart.load(Ordering::Relaxed)
+                                || dl.range_broken.load(Ordering::Relaxed)
+                            {
+                                return Ok(());
+                            }
+                            if last_chunk.elapsed() > self.read_timeout() {
+                                stream_err = Some("connection stalled (read timeout)".into());
+                                break;
+                            }
+                            continue;
+                        }
+                        Ok(None) => break,
+                        Ok(Some(c)) => c,
+                    };
+                last_chunk = Instant::now();
                 if dl.cancel.load(Ordering::Relaxed) || dl.pause.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -1357,7 +1801,7 @@ impl DownloadManager {
             }
             if let Some(e) = stream_err {
                 failures += 1;
-                if failures > 20 {
+                if failures > 10 {
                     return Err(e);
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1377,12 +1821,36 @@ impl DownloadManager {
         let mut req = self.client.get(&url);
         if done > 0 && dl.range_ok.load(Ordering::Relaxed) {
             req = req.header(reqwest::header::RANGE, format!("bytes={done}-"));
+            if let Some(validator) = dl.validator() {
+                req = req.header(reqwest::header::IF_RANGE, validator);
+            }
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let mut send_fut = Box::pin(req.send());
+        let resp = loop {
+            tokio::select! {
+                r = &mut send_fut => break r.map_err(|e| e.to_string())?,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    if dl.cancel.load(Ordering::Relaxed)
+                        || dl.pause.load(Ordering::Relaxed)
+                    {
+                        dl.save_state();
+                        return Ok(());
+                    }
+                }
+            }
+        };
         if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(format!("HTTP {}", resp.status()));
         }
-        let append = done > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let changed = dl.check_validators(&resp);
+        if changed && done > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            // 206 body starts mid-file of the NEW version: unusable.
+            dl.restart.store(true, Ordering::Relaxed);
+            return Err("__restart__".into());
+        }
+        // A 200 (incl. If-Range mismatch) carries the whole current
+        // file: truncate and take it from the start.
+        let append = done > 0 && !changed && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if !append {
             done = 0;
             dl.single_done.store(0, Ordering::Relaxed);
@@ -1402,7 +1870,25 @@ impl DownloadManager {
             .map_err(|e| e.to_string())?;
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
-        while let Some(chunk) = stream.next().await {
+        let mut last_chunk = Instant::now();
+        loop {
+            let chunk = match tokio::time::timeout(Duration::from_millis(200), stream.next()).await
+            {
+                Err(_) => {
+                    if dl.cancel.load(Ordering::Relaxed) || dl.pause.load(Ordering::Relaxed) {
+                        dl.save_state();
+                        return Ok(());
+                    }
+                    if last_chunk.elapsed() > self.read_timeout() {
+                        dl.save_state();
+                        return Err("connection stalled (read timeout)".into());
+                    }
+                    continue;
+                }
+                Ok(None) => break,
+                Ok(Some(c)) => c,
+            };
+            last_chunk = Instant::now();
             if dl.cancel.load(Ordering::Relaxed) || dl.pause.load(Ordering::Relaxed) {
                 dl.save_state();
                 return Ok(());
@@ -1435,6 +1921,9 @@ impl DownloadManager {
     }
 
     async fn finish(&self, dl: &Arc<Download>) {
+        if dl.removed.load(Ordering::Relaxed) {
+            return;
+        }
         let (dir, filename, expected) = {
             let i = dl.info.lock().unwrap();
             (
@@ -1594,6 +2083,25 @@ mod tests {
             "My Song.mp3"
         );
         assert_eq!(filename_from(None, "https://x.com/"), "download");
+    }
+
+    #[test]
+    fn windows_filenames_and_malformed_percent() {
+        assert_eq!(safe_name("a:b?c*d<e>f|g\"h.zip"), "a_b_c_d_e_f_g_h.zip");
+        assert_eq!(safe_name("CON"), "_CON");
+        assert_eq!(safe_name("con.txt"), "_con.txt");
+        assert_eq!(safe_name("COM1.log"), "_COM1.log");
+        assert_eq!(safe_name("lpt9"), "_lpt9");
+        assert_eq!(safe_name("COM10.log"), "COM10.log");
+        assert_eq!(safe_name("name...  "), "name");
+        assert_eq!(safe_name("..."), "download");
+        // Malformed percent escape before a multibyte char: no panic.
+        assert_eq!(percent_decode("100%a\u{633}.zip"), "100%a\u{633}.zip");
+        assert_eq!(percent_decode("%zz%2"), "%zz%2");
+        assert_eq!(
+            filename_from(None, "https://x.com/100%a\u{633}.zip"),
+            "100%a\u{633}.zip"
+        );
     }
 
     #[test]

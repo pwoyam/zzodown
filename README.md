@@ -8,10 +8,14 @@ Built with Tauri 2 (Rust engine + minimal web UI).
 ## ✨ Features / قابلیت‌ها
 
 - **Multi-connection segmented downloads** — files split into up to 32 parallel
-  Range segments, with automatic rebalancing per segment and retry.
+  Range segments, each retried independently on failure.
   دانلود چندکانکشنی با بخش‌های موازی تا ۳۲ کانکشن.
 - **Resume** — pause anytime; progress is kept in a `.part` file + JSON sidecar
-  and resumes exactly where it stopped, even after restarting the app.
+  and resumes exactly where it stopped, even after restarting the app. The
+  download list itself is persisted and restored on launch. If the file on
+  the server changed meanwhile (ETag / Last-Modified, sent as `If-Range`),
+  the partial is discarded and the download restarts cleanly instead of
+  mixing two versions.
   ادامه دانلود از همان‌جا که قطع شده، حتی بعد از بستن برنامه.
 - **Smart Paste (ابتکار اصلی)** — paste *any* text (a message, a whole chat)
   and zzodown extracts every link inside it automatically.
@@ -30,8 +34,10 @@ Built with Tauri 2 (Rust engine + minimal web UI).
 - **Completion notifications**, open file / reveal in folder / copy link.
 - **Low RAM** — throttled progress events, graph animates only while downloading.
 - **Live speed wave graph**, segmented per-connection progress, speed + ETA.
-- **Dark / light** themes, **Persian / English** UI with RTL.
-- Apple-glass design: rounded sidebar, glassy wavy paste pill, speed hero card.
+- **Dark / light** themes, **Persian / English** UI (layout stays fixed; only text translates).
+- Orange / charcoal / milky design: gradient speed band with a live wave
+  graph, overall percent, and a compact link button (drag a link onto it,
+  or click to grab the copied link). No sidebar.
 
 ## 🛠 Build / ساخت
 
@@ -49,12 +55,11 @@ npm run build    # produce native installers in src-tauri/target/release/bundle/
 - Windows → `.msi` / `.exe` (NSIS)
 - Linux → `.deb` / `.AppImage` / `.rpm`
 
-Icons: `src-tauri/icons/icon.png` is the source icon. To regenerate all
-platform icons (`.icns`, `.ico`, sizes) run:
-
-```bash
-npx tauri icon src-tauri/icons/icon.png
-```
+Icons are generated automatically: `npm run dev` / `npm run build` run
+`scripts/gen-icons.mjs` (Node stdlib only) via predev/prebuild hooks, which
+creates any missing PNG sizes plus `icon.ico` / `icon.icns` — a fresh clone
+builds with no manual step. Existing icons are kept; use
+`node scripts/gen-icons.mjs --force` to regenerate all of them.
 
 ## 🧪 Tests
 
@@ -87,12 +92,21 @@ zzodown/
 ## ⚙️ Commands (Rust ↔ frontend)
 
 `add_download`, `list_downloads`, `pause_download`, `resume_download`,
-`cancel_download`, `remove_download`, `extract_urls`, `get_settings`,
-`set_settings` + `download-updated` progress events.
+`cancel_download`, `remove_download`, `pause_all`, `resume_all`,
+`set_priority`, `extract_urls`, `get_settings`, `set_settings`,
+`open_file`, `reveal_download`, `copy_link` + `download-updated` progress
+events (including real per-segment progress).
 
 Settings (download folder, connections, auto-sort, clipboard watch, theme,
-language) persist in the OS app-config directory as `settings.json`.
+language) persist in the OS app-config directory as `settings.json`; the
+download list persists in the app-data directory as `downloads.json`.
+
+## 🚧 Known limitations
+
+No browser extension yet, no cookie/referer forwarding (some sites need
+them), no scheduling, no torrent/magnet support, and no SOCKS proxy.
+HTTP(S) file downloads only.
 
 ## 📄 License
 
-MIT
+MIT — see [LICENSE](LICENSE).
