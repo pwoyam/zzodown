@@ -8,26 +8,20 @@
 </head>
 <body>
 <div class="window">
-  <!-- Sidebar: rounded glass card -->
-  <aside class="sidebar">
+  <div class="bg-waves" aria-hidden="true"><i></i><i></i><i></i></div>
+  <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
-             stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
-          <path d="M4.5 19.5h15"/>
-        </svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4.5 19.5h15"/></svg>
       </span>
-      <span class="brand-text">
-        <span class="brand-name">zzodown</span>
-        <span class="brand-tag">Download. Organize. Enjoy.</span>
-      </span>
+      <span class="brand-text"><span class="brand-name">zzodown</span><span class="brand-tag">Download. Organize. Enjoy.</span></span>
     </div>
-    <nav id="sideNav"></nav>
-    <div class="side-foot">
-      <button class="side-btn" id="settingsBtn"></button>
+    <div class="top-actions">
+      <button class="glass-btn" id="themeBtn" title="Theme"></button>
+      <button class="glass-btn lang-btn" id="langBtn">فا</button>
+      <button class="glass-btn" id="settingsBtn"></button>
     </div>
-  </aside>
+  </header>
 
   <main class="content">
     <!-- Glassy wavy paste pill -->
@@ -42,8 +36,6 @@
         <button id="advBtn" class="adv-btn" aria-expanded="false" aria-controls="advPanel"></button>
         <button id="addBtn" class="primary-btn"></button>
       </div>
-      <button class="circle-btn" id="themeBtn" title="Theme"></button>
-      <button class="circle-btn lang-btn" id="langBtn">فا</button>
     </header>
 
     <!-- Advanced: rename + checksum (hidden by default) -->
@@ -85,17 +77,12 @@
       <div class="speed-stats" id="speedStats"></div>
     </section>
 
-    <!-- Section header -->
     <div class="section-head">
-      <h1 class="page-title" id="pageTitle"></h1>
+      <nav class="filter-tabs" id="filterTabs" role="tablist"></nav>
       <div class="section-actions">
         <button class="pill-btn small" id="pauseAllBtn"></button>
         <button class="pill-btn small" id="resumeAllBtn"></button>
         <button class="pill-btn small" id="sortBtn" aria-haspopup="menu"></button>
-        <div class="view-toggle" role="group">
-          <button id="viewListBtn" aria-pressed="true"></button>
-          <button id="viewGridBtn" aria-pressed="false"></button>
-        </div>
       </div>
     </div>
 

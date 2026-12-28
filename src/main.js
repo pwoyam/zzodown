@@ -392,9 +392,10 @@ function openMenu(anchor, items) {
     items[+b.dataset.i].fn();
   });
   menu.classList.remove("hidden");
+  menu.classList.remove("pop"); void menu.offsetWidth; menu.classList.add("pop");
   const r = anchor.getBoundingClientRect();
   const mw = menu.offsetWidth, mh = menu.offsetHeight;
-  const rtl = document.documentElement.dir === "rtl";
+  const rtl = false;
   let x = rtl ? r.left : r.right - mw;
   x = Math.max(8, Math.min(x, innerWidth - mw - 8));
   let y = r.bottom + 6;
@@ -412,25 +413,24 @@ function counts() {
   downloads.forEach(d => { if (c[d.status] != null) c[d.status]++; });
   return c;
 }
-let sidebarSig = "";
-function renderSidebar() {
+let filterSig = "";
+function renderFilters() {
   const c = counts(), L = t();
   const sig = [settings.lang, filter, c.all, c.downloading,
                c.completed, c.paused].join("|");
-  if (sig === sidebarSig) return;
-  sidebarSig = sig;
+  if (sig === filterSig) return;
+  filterSig = sig;
   const item = (key, label) =>
-    `<button class="side-item ${filter === key ? "sel" : ""}" data-filter="${key}">
+    `<button class="seg-tab ${filter === key ? "sel" : ""}" data-filter="${key}" role="tab" aria-selected="${filter === key}">
        ${ICON[key]}<span class="lbl">${label}</span><span class="n">${c[key]}</span>
      </button>`;
-  $("sideNav").innerHTML =
-    `<div class="side-label">${L.downloads}</div>` +
+  $("filterTabs").innerHTML =
     item("all", L.all) + item("downloading", L.downloading) +
     item("completed", L.completed) + item("paused", L.paused);
-  document.querySelectorAll(".side-item").forEach(b =>
-    b.onclick = () => { filter = b.dataset.filter; renderAll(); });
-  $("settingsBtn").innerHTML = `${ICON.gear}<span class="lbl">${L.settings}</span>`;
-  $("pageTitle").textContent = L[filter];
+  document.querySelectorAll(".seg-tab").forEach(b =>
+    b.onclick = () => { if (filter !== b.dataset.filter) { filter = b.dataset.filter; renderAll(); } });
+  $("settingsBtn").innerHTML = ICON.gear;
+  $("settingsBtn").title = L.settings;
 }
 
 /* ---------- download rows (incremental, keyed) ---------- */
@@ -614,15 +614,19 @@ function updateRow(d) {
 function renderList() {
   const items = visible();
   const list = $("list");
-  list.classList.toggle("grid", viewMode === "grid");
   const seen = new Set();
   items.forEach((d, i) => {
     seen.add(d.id);
     const el = updateRow(d);
+    el.classList.remove("leaving");
+    if (!el.isConnected) el.classList.add("enter");
     if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
   });
   [...list.children].forEach(el => {
-    if (!seen.has(el.dataset.id)) el.remove();
+    if (!seen.has(el.dataset.id) && !el.classList.contains("leaving")) {
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), reducedMotion ? 0 : 260);
+    }
   });
   [...rows.keys()].forEach(id => { if (!byId.has(id)) rows.delete(id); });
   $("empty").classList.toggle("hidden", items.length > 0);
@@ -644,12 +648,12 @@ function renderHero() {
       : queued ? L.queuedNow(queued) : L.idle;
     $("statusDot").classList.toggle("live", active > 0);
     $("speedStats").innerHTML = `
-      <div class="stat"><span class="dot active"></span>
-        <span class="lbl">${L.statActive}</span><b>${active}</b></div>
-      <div class="stat"><span class="dot done"></span>
-        <span class="lbl">${L.statDone}</span><b>${done}</b></div>
-      <div class="stat"><span class="dot total"></span>
-        <span class="lbl">${L.statTotal}</span><b>${fmtBytes(totalBytes)}</b></div>`;
+      <div class="stat"><span class="dot active">▶</span>
+        <span class="txt"><b>${active}</b><span class="lbl">${L.statActive}</span></span></div>
+      <div class="stat"><span class="dot done">✓</span>
+        <span class="txt"><b>${done}</b><span class="lbl">${L.statDone}</span></span></div>
+      <div class="stat"><span class="dot total">↓</span>
+        <span class="txt"><b>${fmtBytes(totalBytes)}</b><span class="lbl">${L.statTotal}</span></span></div>`;
     $("pauseAllBtn").disabled = active + queued === 0;
     $("resumeAllBtn").disabled =
       !downloads.some(d => ["paused", "failed"].includes(d.status));
@@ -682,7 +686,7 @@ function drawWave() {
   const hist = speedHistory.slice(-HISTORY_MAX);
   const values = Array(HISTORY_MAX - hist.length).fill(0).concat(hist);
   const peak = Math.max(...values);
-  const rtl = document.documentElement.dir === "rtl";
+  const rtl = false;
   const base = h - 6, span = h * 0.52;
   let peakPt = null;
   const pts = values.map((v, i) => {
@@ -881,6 +885,7 @@ function toast(text, action) {
   yes.classList.toggle("hidden", !action);
   yes.onclick = action ? () => { el.classList.add("hidden"); action(); } : null;
   el.classList.remove("hidden");
+  el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add("hidden"), action ? 9000 : 3200);
 }
@@ -912,7 +917,7 @@ async function checkClipboard() {
 function renderChrome() {
   const L = t();
   document.documentElement.lang = settings.lang;
-  document.documentElement.dir = settings.lang === "fa" ? "rtl" : "ltr";
+  document.documentElement.dir = "ltr"; /* fa: texts only, layout never mirrors */
   $("pasteInput").placeholder = L.placeholder;
   $("addBtn").textContent = L.add;
   $("advBtn").innerHTML = ICON.sliders;
@@ -933,16 +938,10 @@ function renderChrome() {
                       size: L.sortSize, progress: L.sortProgress }[sortKey];
   $("sortBtn").innerHTML =
     `${ICON.sort}<span class="lbl">${L.sort}: ${sortLabel}</span>`;
-  $("viewListBtn").innerHTML = ICON.list;
-  $("viewGridBtn").innerHTML = ICON.grid;
-  $("viewListBtn").classList.toggle("on", viewMode === "list");
-  $("viewGridBtn").classList.toggle("on", viewMode === "grid");
-  $("viewListBtn").setAttribute("aria-pressed", viewMode === "list");
-  $("viewGridBtn").setAttribute("aria-pressed", viewMode === "grid");
-  sidebarSig = ""; heroSig = ""; // labels may have changed
+  filterSig = ""; heroSig = ""; // labels may have changed
 }
 function renderAll() {
-  renderSidebar();
+  renderFilters();
   renderHero();
   renderList();
 }
@@ -993,14 +992,6 @@ $("sortBtn").onclick = e => {
     fn: () => { sortKey = key; store("zzodown-sort", key);
                 renderChrome(); renderList(); },
   })));
-};
-$("viewListBtn").onclick = () => {
-  viewMode = "list"; store("zzodown-view", viewMode);
-  renderChrome(); renderList();
-};
-$("viewGridBtn").onclick = () => {
-  viewMode = "grid"; store("zzodown-view", viewMode);
-  renderChrome(); renderList();
 };
 document.addEventListener("paste", e => {
   if (e.target.closest?.("input, textarea") || !$("sheet").classList.contains("hidden")) return;
