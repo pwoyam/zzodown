@@ -15,12 +15,9 @@
     <section class="speed-hero" id="speedHero">
       <div class="hero-head">
         <div class="hero-main">
-          <div class="hero-arrow" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
-                 stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/>
-              <path d="M4.5 19.5h15"/>
-            </svg>
+          <div class="speed-orb" id="speedOrb" aria-hidden="true">
+            <i class="orb-ring r1"></i><i class="orb-ring r2"></i>
+            <i class="orb-comet"></i><i class="orb-core"></i>
           </div>
           <div class="speed-readout">
             <div class="speed-value">
@@ -65,7 +62,6 @@
         </span>
         <span class="drop-text" id="dropTextWrap">
           <b id="dropTitle"></b>
-          <small id="dropSub"></small>
         </span>
         <span class="drop-preview hidden" id="dropPreview">
           <b id="prevName"></b>
@@ -76,7 +72,7 @@
         <button id="advBtn" class="adv-btn" aria-expanded="false" aria-controls="advPanel"></button>
         <button id="addBtn" class="primary-btn hidden"></button>
       </div>
-      <div class="drop-hint"><span id="dropHint"></span><button id="manualBtn" class="manual-btn"></button></div>
+      <div class="drop-hint"><button id="manualBtn" class="manual-btn"></button></div>
     </header>
     <!-- Advanced: rename + checksum (hidden by default) -->
     <section id="advPanel" class="adv-panel hidden">
@@ -89,7 +85,6 @@
         <input id="advChecksum" type="text" autocomplete="off" spellcheck="false"
                placeholder="sha256:…">
       </label>
-      <p class="adv-hint" id="advHint"></p>
     </section>
 
 
@@ -115,7 +110,6 @@
           <path d="M18 56a6 6 0 0 1 6-6h112a6 6 0 0 1 6 6l-1 8H19Z" fill="#ff8a2a"/>
         </svg>
         <p id="emptyTitle"></p>
-        <small id="emptySub"></small>
         <button class="primary-btn try-btn" id="tryLinkBtn"></button>
       </div>
     </section>
@@ -132,7 +126,6 @@
     <div class="settings-hero">
       <span class="settings-hero-icon" id="settingsHeroIcon"></span>
       <h2 id="sheetTitle"></h2>
-      <p id="sheetSub"></p>
     </div>
     <div id="sheetBody"></div>
   </div>

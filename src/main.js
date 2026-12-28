@@ -60,10 +60,10 @@ const I18N = {
     statActive: "Active", statDone: "Completed", statTotal: "Downloaded",
     overallDone: "done", overallLeft: "left", overallIdle: "overall",
     clipFound: "Link copied — download it?",
-    dropTitle: "Drop a link here",
+    dropTitle: "Download",
     dropSub: "or click — I'll grab the link you copied",
     dropHint: "Drag from your browser, or copy a link and click the button.",
-    manual: "Type it instead", clipNone: "No link in your clipboard — type or paste it here",
+    manual: "Type a link", clipNone: "No link in your clipboard — type or paste it here",
     ready: n => n === 1 ? "Ready to download" : `${n} links ready to download`,
     drop: "Drop to download",
     added: n => n === 1 ? "1 download started" : `${n} downloads started`,
@@ -115,10 +115,10 @@ const I18N = {
     statActive: "فعال", statDone: "تمام‌شده", statTotal: "دانلود شده",
     overallDone: "رفته", overallLeft: "مانده", overallIdle: "مجموع",
     clipFound: "لینک کپی شد — دانلودش کنم؟",
-    dropTitle: "لینک را اینجا رها کن",
+    dropTitle: "دانلود",
     dropSub: "یا کلیک کن — لینکی که کپی کردی را خودم برمی‌دارم",
     dropHint: "از مرورگر بکش و رها کن، یا لینک را کپی کن و روی دکمه بزن.",
-    manual: "خودم تایپ می‌کنم", clipNone: "در کلیپ‌بورد لینکی نیست — اینجا تایپ یا پیست کن",
+    manual: "تایپ لینک", clipNone: "در کلیپ‌بورد لینکی نیست — اینجا تایپ یا پیست کن",
     ready: n => n === 1 ? "آماده دانلود" : `${n} لینک آماده دانلود است`,
     drop: "رها کن تا دانلود شود",
     added: n => n === 1 ? "۱ دانلود شروع شد" : `${n} دانلود شروع شد`,
@@ -175,6 +175,7 @@ const ICON = {
   back: svg('<path d="m14.5 5-7 7 7 7"/>'),
   gauge: svg('<path d="M4 14a8 8 0 1 1 16 0"/><path d="M12 14l4.2-4.2"/><path d="M3 19h18"/>'),
   layers: svg('<path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/>'),
+  tune: svg('<path d="M4 8h7M15 8h5M4 16h3M11 16h9"/><circle cx="13" cy="8" r="2.4" fill="currentColor" stroke="none"/><circle cx="9" cy="16" r="2.4" fill="currentColor" stroke="none"/>'),
   lang: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
 };
 
@@ -460,7 +461,7 @@ function renderFilters() {
     item("completed", L.completed) + item("paused", L.paused);
   document.querySelectorAll(".seg-tab").forEach(b =>
     b.onclick = () => { if (filter !== b.dataset.filter) { filter = b.dataset.filter; renderAll(); } });
-  $("settingsBtn").innerHTML = `${ICON.gear}<span>${L.settings}</span>`;
+  $("settingsBtn").innerHTML = `${ICON.tune}<span>${L.settings}</span>`;
   $("settingsBtn").title = L.settings;
 }
 
@@ -746,6 +747,13 @@ function renderHero() {
 }
 
 function paintSpeed() {
+  const orb = $("speedOrb");
+  if (orb) {
+    const k = displaySpeed <= 0 ? 0
+      : Math.min(1, Math.log10(displaySpeed + 1) / 8); // ~100MB/s = full
+    orb.style.setProperty("--orb", k.toFixed(3));
+    orb.classList.toggle("live", displaySpeed > 0);
+  }
   const [v, u] = splitBytes(Math.round(displaySpeed));
   if ($("speedNum").textContent !== v) $("speedNum").textContent = v;
   const unit = u + "/s";
@@ -901,20 +909,19 @@ function applyTheme() {
 function openSheet() {
   const L = t(), s = settings;
   $("sheetTitle").textContent = L.settings;
-  $("sheetSub").textContent = L.settingsSub;
-  $("settingsHeroIcon").innerHTML = ICON.gear;
+  $("settingsHeroIcon").innerHTML = ICON.tune;
   $("sheetClose").innerHTML = `${ICON.back}<span>${L.back}</span>`;
-  const row = (icon, label, sub, ctl, cls = "") => `
+  const row = (icon, label, ctl, cls = "") => `
     <div class="set-row ${cls}">
       <span class="set-tile">${icon}</span>
-      <label>${label}<small>${sub}</small></label>
+      <label>${label}</label>
       <div class="ctl">${ctl}</div>
     </div>`;
   const seg = (id, options, current) => `
     <div class="set-seg" id="${id}" role="tablist">${options.map(([v, label]) =>
       `<button data-v="${v}" class="${current === v ? "sel" : ""}">${label}</button>`
     ).join("")}</div>`;
-  const sw = (key, icon, label, sub) => row(icon, label, sub, `
+  const sw = (key, icon, label) => row(icon, label, `
     <span class="switch mac-switch">
       <input type="checkbox" id="set-${key}" ${s[key] ? "checked" : ""}><i></i>
     </span>`);
@@ -923,30 +930,30 @@ function openSheet() {
   $("sheetBody").innerHTML = `
     <h3 class="set-section">${L.secGeneral}</h3>
     <div class="set-group">
-      ${row(ICON.contrast, L.appearance, L.appearanceSub,
+      ${row(ICON.contrast, L.appearance,
         seg("set-theme", [["light", L.themeLight], ["dark", L.themeDark],
                           ["auto", L.themeAuto]], s.theme))}
-      ${row(ICON.lang, L.language, L.languageSub,
+      ${row(ICON.lang, L.language,
         seg("set-lang", [["en", "English"], ["fa", "فارسی"]], s.lang))}
     </div>
     <h3 class="set-section">${L.secDownloads}</h3>
     <div class="set-group">
-      ${row(ICON.folder, L.setDir, L.setDirSub, `
+      ${row(ICON.folder, L.setDir, `
         <span class="set-value" id="dirValue" title="${esc(s.download_dir)}">${esc(s.download_dir)}</span>
         <button class="pill-btn" id="browseBtn">${L.browse}</button>
         <span class="set-chevron">${ICON.chevron}</span>`)}
-      ${row(ICON.layers, L.setConn, L.setConnSub,
+      ${row(ICON.layers, L.setConn,
         `<input type="number" id="set-connections" min="1" max="32" value="${s.connections}">`)}
-      ${row(ICON.downloading, L.setConcurrent, L.setConcurrentSub,
+      ${row(ICON.downloading, L.setConcurrent,
         `<input type="number" id="set-max_concurrent" min="1" max="10" value="${s.max_concurrent ?? 3}">`)}
-      ${row(ICON.gauge, L.setSpeedLimit, L.setSpeedLimitSub, `
+      ${row(ICON.gauge, L.setSpeedLimit, `
         <input type="number" id="set-speed_limit" min="0" step="0.1" value="${limitMBs}">
         <span class="unit">${L.mbps}</span>`)}
     </div>
     <h3 class="set-section">${L.secBehavior}</h3>
     <div class="set-group">
-      ${sw("auto_sort", ICON.sort, L.setSort, L.setSortSub)}
-      ${sw("clipboard_watch", ICON.copy, L.setClip, L.setClipSub)}
+      ${sw("auto_sort", ICON.sort, L.setSort)}
+      ${sw("clipboard_watch", ICON.copy, L.setClip)}
     </div>`;
 
   /* theme + language: instant apply, persisted like before */
@@ -1058,8 +1065,6 @@ function renderChrome() {
   $("pasteInput").placeholder = L.placeholder;
   $("addBtn").textContent = L.add;
   $("dropTitle").textContent = L.dropTitle;
-  $("dropSub").textContent = L.dropSub;
-  $("dropHint").textContent = L.dropHint;
   $("manualBtn").textContent = L.manual;
   $("clearBtn").innerHTML = ICON.x;
   if (previewUrls.length) $("prevName").textContent = previewLabel();
@@ -1067,9 +1072,7 @@ function renderChrome() {
   $("advBtn").title = L.advanced;
   $("advNameLabel").textContent = L.advName;
   $("advChecksumLabel").textContent = L.advChecksum;
-  $("advHint").textContent = L.advHint;
   $("emptyTitle").textContent = L.emptyTitle;
-  $("emptySub").textContent = L.emptySub;
   $("tryLinkBtn").textContent = L.tryLink;
   $("dropText").textContent = L.drop;
   $("pauseAllBtn").innerHTML = `${ICON.pause}<span class="lbl">${L.pauseAll}</span>`;
