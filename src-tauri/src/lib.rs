@@ -118,6 +118,7 @@ async fn add_download(
         auto_sort: s.auto_sort,
         expected_sha256: checksum.or(expected_sha256),
         filename,
+        priority: Default::default(),
     };
     let mut added = Vec::new();
     let mut errors = Vec::new();
