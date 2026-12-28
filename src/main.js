@@ -172,8 +172,7 @@ let legacyAdd = false;         // backend only speaks add_download {urls}
 
 try {
   sortKey = localStorage.getItem("zzodown-sort") || sortKey;
-  viewMode = localStorage.getItem("zzodown-view") || viewMode;
-} catch (_) { /* storage unavailable: defaults are fine */ }
+  } catch (_) { /* storage unavailable: defaults are fine */ }
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
 
 const $ = id => document.getElementById(id);
@@ -236,8 +235,8 @@ function splitBytes(n) {
   const v = n / 1024 ** i;
   return [v >= 100 ? v.toFixed(0) : v.toFixed(1), u[i]];
 }
-const fmtBytes = n => splitBytes(n).join(" ");
-const fmtSpeed = n => { const [v, u] = splitBytes(n); return `${v} ${u}/s`; };
+const fmtBytes = n => `\u2066${splitBytes(n).join(" ")}\u2069`;
+const fmtSpeed = n => { const [v, u] = splitBytes(n); return `\u2066${v} ${u}/s\u2069`; };
 function fmtEta(s) {
   if (s == null || !isFinite(s) || s < 0) return "";
   s = Math.round(s);
@@ -268,6 +267,7 @@ async function addOne(url, opts) {
       const res = await invoke("add_download", args);
       if (Array.isArray(res?.errors) && res.errors.length)
         throw new Error(res.errors[0].error || "add failed");
+      if (res?.added?.[0]?.duplicate) throw new Error("duplicate");
       return true;
     } catch (e) {
       if (!isArgError(e)) throw e;
@@ -318,6 +318,7 @@ async function addFromText(text, opts = {}) {
   else if (duplicates) toast(t().duplicate);
   else if (firstError) toast(firstError);
   refresh();
+  return added > 0 || (duplicates > 0 && !firstError);
 }
 
 /* ---------- per-download actions (defensive) ---------- */
@@ -364,24 +365,11 @@ async function copyLink(d) {
   toast(t().copied);
 }
 async function pauseAll() {
-  try { await invoke("pause_all"); }
-  catch (_) {
-    await Promise.allSettled(downloads
-      .filter(d => ["downloading", "queued"].includes(d.status))
-      .map(d => invoke("pause_download", { id: d.id })));
-  }
-  refresh();
+  await act(() => invoke("pause_all"));
 }
 async function resumeAll() {
-  try { await invoke("resume_all"); }
-  catch (_) {
-    await Promise.allSettled(downloads
-      .filter(d => d.status === "paused")
-      .map(d => invoke("resume_download", { id: d.id })));
-  }
-  refresh();
+  await act(() => invoke("resume_all"));
 }
-
 /* ---------- dropdown menu (sort + row actions) ---------- */
 let menuAnchor = null;
 function closeMenu() {
@@ -542,7 +530,7 @@ function segmentFractions(d) {
   const segN = Math.max(1, Math.min(16, d.connections || 8));
   const p = Math.min(100, d.percent || 0) / 100;
   return Array.from({ length: segN }, (_, i) =>
-    Math.max(0, Math.min(1, p * 1.12 - (i / segN) * 0.12)));
+    Math.max(0, Math.min(1, p * segN - i)));
 }
 
 function updateRow(d) {
@@ -664,7 +652,7 @@ function renderHero() {
         <span class="lbl">${L.statTotal}</span><b>${fmtBytes(totalBytes)}</b></div>`;
     $("pauseAllBtn").disabled = active + queued === 0;
     $("resumeAllBtn").disabled =
-      !downloads.some(d => d.status === "paused");
+      !downloads.some(d => ["paused", "failed"].includes(d.status));
   }
   if (reducedMotion) { displaySpeed = totalSpeed; paintSpeed(); drawWave(); }
   else ensureLoop();
@@ -765,9 +753,12 @@ function ensureLoop() {
   }
   rafId = requestAnimationFrame(frame);
 }
-function frame() {
+let lastFrame = 0;
+function frame(now) {
   rafId = null;
   if (document.hidden) return;
+  if (now - lastFrame < 32) { rafId = requestAnimationFrame(frame); return; }
+  lastFrame = now;
   displaySpeed += (totalSpeed - displaySpeed) * 0.09;
   if (Math.abs(totalSpeed - displaySpeed) < 512) displaySpeed = totalSpeed;
   paintSpeed();
@@ -795,8 +786,8 @@ async function saveSettings(next) {
     const ret = await invoke("set_settings", { settings: {
       ...next, folder: next.download_dir } });
     settings = mergeSettings(next, ret);
-  } catch (_) { /* keep local values; backend may be older */ }
-  return settings;
+  } catch (e) { toast(String(e)); return false; }
+  return true;
 }
 
 function openSheet() {
@@ -843,13 +834,13 @@ function openSheet() {
   $("browseBtn").onclick = async () => {
     const picked = await invoke("plugin:dialog|open", {
       options: { directory: true, multiple: false },
-    }).catch(() => null);
+    }).catch(e => { toast(String(e)); return null; });
     if (typeof picked === "string") $("set-download_dir").value = picked;
   };
   $("saveSettings").onclick = async () => {
     const clamp = (v, lo, hi, dflt) =>
       Math.max(lo, Math.min(hi, parseInt(v, 10) || dflt));
-    await saveSettings({ ...settings,
+    const ok = await saveSettings({ ...settings,
       download_dir: $("set-download_dir").value,
       connections: clamp($("set-connections").value, 1, 32, 8),
       max_concurrent: clamp($("set-max_concurrent").value, 1, 10, 3),
@@ -858,13 +849,19 @@ function openSheet() {
       auto_sort: $("set-auto_sort").checked,
       clipboard_watch: $("set-clipboard_watch").checked,
     });
+    if (!ok) return;
     closeSheet();
     toast("✓");
   };
   $("sheet").classList.remove("hidden");
   $("sheetVeil").classList.remove("hidden");
+  document.querySelector(".window").inert = true;
+  requestAnimationFrame(() => $("sheetClose").focus());
 }
 function closeSheet() {
+  if ($("sheet").classList.contains("hidden")) return;
+  document.querySelector(".window").inert = false;
+  setTimeout(() => $("settingsBtn").focus());
   $("sheet").classList.add("hidden");
   $("sheetVeil").classList.add("hidden");
 }
@@ -877,17 +874,15 @@ document.addEventListener("keydown", e => {
 
 /* ---------- toast ---------- */
 let toastTimer = null;
-function toast(text, withAction) {
+function toast(text, action) {
+  const el = $("toast"), yes = $("toastYes");
   $("toastText").textContent = text;
-  $("toastYes").textContent = t().add;
-  $("toastYes").classList.toggle("hidden", !withAction);
-  if (!withAction) $("toastYes").onclick = null;
-  const el = $("toast");
+  yes.textContent = t().add;
+  yes.classList.toggle("hidden", !action);
+  yes.onclick = action ? () => { el.classList.add("hidden"); action(); } : null;
   el.classList.remove("hidden");
-  el.style.animation = "none"; void el.offsetWidth; el.style.animation = "";
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"),
-    withAction ? 9000 : 3200);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), action ? 9000 : 3200);
 }
 $("toastNo").onclick = () => $("toast").classList.add("hidden");
 
@@ -898,21 +893,19 @@ async function readClipboard() {
     try { return await navigator.clipboard.readText(); } catch (_) { return ""; }
   }
 }
+let clipBusy = false;
 async function checkClipboard() {
-  if (!settings.clipboard_watch || document.hidden) return;
-  const text = await readClipboard();
-  if (text && text !== lastClipboard) {
+  if (!settings.clipboard_watch || document.hidden || clipBusy) return;
+  clipBusy = true;
+  try {
+    const text = await readClipboard();
+    if (!text || text === lastClipboard || document.hidden) return;
     lastClipboard = text;
-    const urls = await invoke("extract_urls", { text }).catch(() => []);
-    const first = typeof urls?.[0] === "string" ? urls[0] : urls?.[0]?.url;
-    if (first && !downloads.some(d => d.url === first)) {
-      toast(`${t().clipFound} ${first.slice(0, 44)}…`, true);
-      $("toastYes").onclick = () => {
-        $("toast").classList.add("hidden");
-        addFromText(text);
-      };
-    }
-  }
+    const first = (await invoke("extract_urls", { text }))?.[0];
+    if (first && !downloads.some(d => d.url === first))
+      toast(`${t().clipFound} ${first.slice(0, 44)}`, () => addFromText(text));
+  } catch (e) { toast(String(e)); }
+  finally { clipBusy = false; }
 }
 
 /* ---------- chrome (static labels) ---------- */
@@ -965,7 +958,12 @@ $("addBtn").onclick = () => {
   $("pasteInput").value = "";
   $("advName").value = "";
   $("advChecksum").value = "";
-  addFromText(v, opts);
+  addFromText(v, opts).then(ok => {
+    if (ok || $("pasteInput").value) return; // failed: give the input back
+    $("pasteInput").value = v;
+    $("advName").value = opts.filename || "";
+    $("advChecksum").value = opts.checksum || "";
+  });
 };
 $("pasteInput").addEventListener("keydown", e => {
   if (e.key === "Enter") $("addBtn").click();
@@ -1004,14 +1002,12 @@ $("viewGridBtn").onclick = () => {
   viewMode = "grid"; store("zzodown-view", viewMode);
   renderChrome(); renderList();
 };
-document.addEventListener("paste", async e => {
-  const tag = document.activeElement?.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA") return;
+document.addEventListener("paste", e => {
+  if (e.target.closest?.("input, textarea") || !$("sheet").classList.contains("hidden")) return;
   const text = e.clipboardData?.getData("text");
-  if (text && (await invoke("extract_urls", { text }).catch(() => [])).length) {
-    e.preventDefault();
-    addFromText(text);
-  }
+  if (!/(https?|ftp):\/\/|www\./i.test(text || "")) return;
+  e.preventDefault();
+  addFromText(text);
 });
 let dragDepth = 0;
 document.addEventListener("dragenter", e => {
@@ -1091,6 +1087,12 @@ function scheduleRefresh() {
     RENDER_MS);
 }
 
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
+  if (settings.theme !== "auto") return;
+  document.documentElement.dataset.theme = e.matches ? "dark" : "light";
+  renderChrome(); renderAll(); drawWave();
+});
+
 /* ---------- init ---------- */
 (async () => {
   try {
@@ -1109,7 +1111,7 @@ function scheduleRefresh() {
   let tick = 0;
   setInterval(() => {           // single 1s housekeeping tick
     tick++;
-    if (totalSpeed > 0 || speedHistory[speedHistory.length - 1] > 0) {
+    if (totalSpeed > 0 || speedHistory.some(v => v > 0)) {
       speedHistory.push(totalSpeed);
       if (speedHistory.length > HISTORY_MAX) speedHistory.shift();
       if (!document.hidden) drawWave();
