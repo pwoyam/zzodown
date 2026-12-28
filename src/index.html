@@ -12,16 +12,8 @@
   <!-- Black gradient band: brand row + speed section melt into the page -->
   <div class="band">
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4.5 19.5h15"/></svg>
-      </span>
-      <span class="brand-text"><span class="brand-name">zzodown</span><span class="brand-tag">Download. Organize. Enjoy.</span></span>
-    </div>
     <div class="top-actions">
-      <button class="glass-btn" id="themeBtn" title="Theme"></button>
-      <button class="glass-btn lang-btn" id="langBtn">فا</button>
-      <button class="glass-btn" id="settingsBtn"></button>
+      <button class="glass-btn settings-entry" id="settingsBtn"></button>
     </div>
   </header>
 
@@ -136,14 +128,17 @@
   </main>
 </div>
 
-<!-- Settings sheet -->
-<div id="sheetVeil" class="veil hidden"></div>
-<aside id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
-  <div class="sheet-head">
-    <h2 id="sheetTitle"></h2>
-    <button class="circle-btn" id="sheetClose">✕</button>
+<!-- Settings view (macOS System Settings style) -->
+<aside id="sheet" class="settings-view hidden" role="dialog" aria-modal="true">
+  <div class="settings-scroll">
+    <button class="back-btn" id="sheetClose"></button>
+    <div class="settings-hero">
+      <span class="settings-hero-icon" id="settingsHeroIcon"></span>
+      <h2 id="sheetTitle"></h2>
+      <p id="sheetSub"></p>
+    </div>
+    <div id="sheetBody"></div>
   </div>
-  <div id="sheetBody"></div>
 </aside>
 
 <!-- Generic dropdown menu (sort + per-download actions) -->

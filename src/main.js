@@ -83,6 +83,11 @@ const I18N = {
     setClip: "Clipboard watch",
     setClipSub: "Offer one-click download when you copy a link",
     save: "Save", actions: "Actions",
+    settingsSub: "Appearance, language, downloads and more.",
+    back: "Back", appearance: "Appearance", appearanceSub: "Light, dark, or follow the system",
+    themeLight: "Light", themeDark: "Dark", themeAuto: "Auto",
+    language: "Language", languageSub: "Interface language",
+    secGeneral: "General", secDownloads: "Downloads", secBehavior: "Behavior",
   },
   fa: {
     placeholder: "لینک را پیست یا تایپ کن…",
@@ -133,6 +138,11 @@ const I18N = {
     setClip: "مراقب کلیپ‌بورد",
     setClipSub: "وقتی لینکی کپی می‌کنی، دانلود یک‌کلیکی پیشنهاد بده",
     save: "ذخیره", actions: "کارها",
+    settingsSub: "ظاهر، زبان، دانلودها و بیشتر.",
+    back: "بازگشت", appearance: "ظاهر", appearanceSub: "روشن، تاریک، یا هماهنگ با سیستم",
+    themeLight: "روشن", themeDark: "تاریک", themeAuto: "خودکار",
+    language: "زبان", languageSub: "زبان رابط کاربری",
+    secGeneral: "عمومی", secDownloads: "دانلودها", secBehavior: "رفتار",
   },
 };
 
@@ -161,6 +171,11 @@ const ICON = {
   grid: svg('<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>'),
   dots: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>'),
   retry: svg('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/>'),
+  chevron: svg('<path d="m9 5 7 7-7 7"/>'),
+  back: svg('<path d="m14.5 5-7 7 7 7"/>'),
+  gauge: svg('<path d="M4 14a8 8 0 1 1 16 0"/><path d="M12 14l4.2-4.2"/><path d="M3 19h18"/>'),
+  layers: svg('<path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/>'),
+  lang: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
 };
 
 /* extension pill colours (decorative only, by extension hash) */
@@ -445,7 +460,7 @@ function renderFilters() {
     item("completed", L.completed) + item("paused", L.paused);
   document.querySelectorAll(".seg-tab").forEach(b =>
     b.onclick = () => { if (filter !== b.dataset.filter) { filter = b.dataset.filter; renderAll(); } });
-  $("settingsBtn").innerHTML = ICON.sun;
+  $("settingsBtn").innerHTML = `${ICON.gear}<span>${L.settings}</span>`;
   $("settingsBtn").title = L.settings;
 }
 
@@ -877,84 +892,120 @@ async function saveSettings(next) {
   return true;
 }
 
+function applyTheme() {
+  applyTheme();
+}
 function openSheet() {
   const L = t(), s = settings;
   $("sheetTitle").textContent = L.settings;
-  const sw = (key, label, sub) => `
-    <div class="set-row switch-row">
+  $("sheetSub").textContent = L.settingsSub;
+  $("settingsHeroIcon").innerHTML = ICON.gear;
+  $("sheetClose").innerHTML = `${ICON.back}<span>${L.back}</span>`;
+  const row = (icon, label, sub, ctl, cls = "") => `
+    <div class="set-row ${cls}">
+      <span class="set-tile">${icon}</span>
       <label>${label}<small>${sub}</small></label>
-      <span class="switch">
-        <input type="checkbox" id="set-${key}" ${s[key] ? "checked" : ""}><i></i>
-      </span></div>`;
+      <div class="ctl">${ctl}</div>
+    </div>`;
+  const seg = (id, options, current) => `
+    <div class="set-seg" id="${id}" role="tablist">${options.map(([v, label]) =>
+      `<button data-v="${v}" class="${current === v ? "sel" : ""}">${label}</button>`
+    ).join("")}</div>`;
+  const sw = (key, icon, label, sub) => row(icon, label, sub, `
+    <span class="switch mac-switch">
+      <input type="checkbox" id="set-${key}" ${s[key] ? "checked" : ""}><i></i>
+    </span>`);
   const limitMBs = s.speed_limit_bps
     ? +(s.speed_limit_bps / 1048576).toFixed(2) : 0;
   $("sheetBody").innerHTML = `
+    <h3 class="set-section">${L.secGeneral}</h3>
     <div class="set-group">
-      <div class="set-row"><label>${L.setDir}<small>${L.setDirSub}</small></label>
-        <div class="ctl">
-          <input type="text" id="set-download_dir" value="${esc(s.download_dir)}">
-          <button class="pill-btn" id="browseBtn">${L.browse}</button>
-        </div></div>
-      <div class="set-row"><label>${L.setConn}<small>${L.setConnSub}</small></label>
-        <div class="ctl">
-          <input type="number" id="set-connections" min="1" max="32" value="${s.connections}">
-        </div></div>
-      <div class="set-row">
-        <label>${L.setConcurrent}<small>${L.setConcurrentSub}</small></label>
-        <div class="ctl">
-          <input type="number" id="set-max_concurrent" min="1" max="10"
-                 value="${s.max_concurrent ?? 3}">
-        </div></div>
-      <div class="set-row">
-        <label>${L.setSpeedLimit}<small>${L.setSpeedLimitSub}</small></label>
-        <div class="ctl">
-          <input type="number" id="set-speed_limit" min="0" step="0.1"
-                 value="${limitMBs}">
-          <span class="unit">${L.mbps}</span>
-        </div></div>
+      ${row(ICON.contrast, L.appearance, L.appearanceSub,
+        seg("set-theme", [["light", L.themeLight], ["dark", L.themeDark],
+                          ["auto", L.themeAuto]], s.theme))}
+      ${row(ICON.lang, L.language, L.languageSub,
+        seg("set-lang", [["en", "English"], ["fa", "فارسی"]], s.lang))}
     </div>
+    <h3 class="set-section">${L.secDownloads}</h3>
     <div class="set-group">
-      ${sw("auto_sort", L.setSort, L.setSortSub)}
-      ${sw("clipboard_watch", L.setClip, L.setClipSub)}
+      ${row(ICON.folder, L.setDir, L.setDirSub, `
+        <span class="set-value" id="dirValue" title="${esc(s.download_dir)}">${esc(s.download_dir)}</span>
+        <button class="pill-btn" id="browseBtn">${L.browse}</button>
+        <span class="set-chevron">${ICON.chevron}</span>`)}
+      ${row(ICON.layers, L.setConn, L.setConnSub,
+        `<input type="number" id="set-connections" min="1" max="32" value="${s.connections}">`)}
+      ${row(ICON.downloading, L.setConcurrent, L.setConcurrentSub,
+        `<input type="number" id="set-max_concurrent" min="1" max="10" value="${s.max_concurrent ?? 3}">`)}
+      ${row(ICON.gauge, L.setSpeedLimit, L.setSpeedLimitSub, `
+        <input type="number" id="set-speed_limit" min="0" step="0.1" value="${limitMBs}">
+        <span class="unit">${L.mbps}</span>`)}
     </div>
-    <button class="primary-btn" id="saveSettings">${L.save}</button>`;
+    <h3 class="set-section">${L.secBehavior}</h3>
+    <div class="set-group">
+      ${sw("auto_sort", ICON.sort, L.setSort, L.setSortSub)}
+      ${sw("clipboard_watch", ICON.copy, L.setClip, L.setClipSub)}
+    </div>`;
+
+  /* theme + language: instant apply, persisted like before */
+  $("set-theme").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    if (settings.theme === b.dataset.v) return;
+    settings = { ...settings, theme: b.dataset.v };
+    applyTheme();
+    $("set-theme").querySelectorAll("button").forEach(x =>
+      x.classList.toggle("sel", x === b));
+    await saveSettings(settings);
+    renderChrome(); renderAll(); drawWave();
+  });
+  $("set-lang").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    if (settings.lang === b.dataset.v) return;
+    await saveSettings({ ...settings, lang: b.dataset.v });
+    rows.forEach(r => { r.last = {}; });
+    renderChrome(); renderAll(); drawWave();
+    openSheet(); // re-render settings texts in the new language
+  });
+
+  /* download settings: apply on change, no Save button (macOS style) */
+  const clamp = (v, lo, hi, dflt) =>
+    Math.max(lo, Math.min(hi, parseInt(v, 10) || dflt));
+  const persist = patch => saveSettings({ ...settings, ...patch });
   $("browseBtn").onclick = async () => {
     const picked = await invoke("plugin:dialog|open", {
       options: { directory: true, multiple: false },
     }).catch(e => { toast(String(e)); return null; });
-    if (typeof picked === "string") $("set-download_dir").value = picked;
+    if (typeof picked === "string") {
+      $("dirValue").textContent = picked;
+      $("dirValue").title = picked;
+      persist({ download_dir: picked });
+    }
   };
-  $("saveSettings").onclick = async () => {
-    const clamp = (v, lo, hi, dflt) =>
-      Math.max(lo, Math.min(hi, parseInt(v, 10) || dflt));
-    const ok = await saveSettings({ ...settings,
-      download_dir: $("set-download_dir").value,
-      connections: clamp($("set-connections").value, 1, 32, 8),
-      max_concurrent: clamp($("set-max_concurrent").value, 1, 10, 3),
-      speed_limit_bps: Math.round(
-        Math.max(0, parseFloat($("set-speed_limit").value) || 0) * 1048576),
-      auto_sort: $("set-auto_sort").checked,
-      clipboard_watch: $("set-clipboard_watch").checked,
-    });
-    if (!ok) return;
-    closeSheet();
-    toast("✓");
-  };
+  $("set-connections").onchange = e =>
+    persist({ connections: clamp(e.target.value, 1, 32, 8) });
+  $("set-max_concurrent").onchange = e =>
+    persist({ max_concurrent: clamp(e.target.value, 1, 10, 3) });
+  $("set-speed_limit").onchange = e => persist({
+    speed_limit_bps: Math.round(
+      Math.max(0, parseFloat(e.target.value) || 0) * 1048576) });
+  $("set-auto_sort").onchange = e => persist({ auto_sort: e.target.checked });
+  $("set-clipboard_watch").onchange = e =>
+    persist({ clipboard_watch: e.target.checked });
+
   $("sheet").classList.remove("hidden");
-  $("sheetVeil").classList.remove("hidden");
+  requestAnimationFrame(() => $("sheet").classList.add("open"));
   document.querySelector(".window").inert = true;
   requestAnimationFrame(() => $("sheetClose").focus());
 }
 function closeSheet() {
-  if ($("sheet").classList.contains("hidden")) return;
+  const sheet = $("sheet");
+  if (sheet.classList.contains("hidden")) return;
+  sheet.classList.remove("open");
   document.querySelector(".window").inert = false;
-  setTimeout(() => $("settingsBtn").focus());
-  $("sheet").classList.add("hidden");
-  $("sheetVeil").classList.add("hidden");
+  setTimeout(() => {
+    sheet.classList.add("hidden");
+    $("settingsBtn").focus();
+  }, reducedMotion ? 0 : 380);
 }
 $("settingsBtn").onclick = openSheet;
 $("sheetClose").onclick = closeSheet;
-$("sheetVeil").onclick = closeSheet;
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") { closeSheet(); closeMenu(); }
 });
@@ -1018,9 +1069,6 @@ function renderChrome() {
   $("emptySub").textContent = L.emptySub;
   $("tryLinkBtn").textContent = L.tryLink;
   $("dropText").textContent = L.drop;
-  $("langBtn").textContent = settings.lang === "fa" ? "EN" : "فا";
-  $("themeBtn").innerHTML =
-    ICON.contrast;
   $("pauseAllBtn").innerHTML = `${ICON.pause}<span class="lbl">${L.pauseAll}</span>`;
   $("resumeAllBtn").innerHTML = `${ICON.play}<span class="lbl">${L.resumeAll}</span>`;
   const sortLabel = { newest: L.sortNewest, name: L.sortName,
@@ -1158,19 +1206,6 @@ document.addEventListener("drop", e => {
                e.dataTransfer.getData("text/plain");
   if (text) addFromText(text);
 });
-$("themeBtn").onclick = async () => {
-  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  await saveSettings({ ...settings, theme: next });
-  renderChrome(); renderAll(); drawWave();
-};
-$("langBtn").onclick = async () => {
-  await saveSettings({ ...settings,
-    lang: settings.lang === "fa" ? "en" : "fa" });
-  rows.forEach(r => { r.last = {}; });
-  renderChrome(); renderAll(); drawWave();
-};
-
 /* ---------- data flow: coalesced renders, max ~4/sec ---------- */
 let renderTimer = null, lastRender = 0;
 function scheduleRender() {
@@ -1231,9 +1266,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
   try {
     settings = mergeSettings(settings, await invoke("get_settings"));
   } catch (_) { /* defaults */ }
-  document.documentElement.dataset.theme = settings.theme === "auto"
-    ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-    : settings.theme;
+  applyTheme();
   renderChrome();
   renderAll();
   drawWave();
